@@ -26,13 +26,13 @@ jobs:
       - name: Build Vite bundle
         run: npx vite build
       - name: Sync Capacitor Android
-        run: npx cap sync android
+        run: |
+          sed -i 's/\r$//' android/gradlew
+          chmod +x android/gradlew
+          npx cap sync android
       - name: Build Debug APK
         working-directory: android
-        run: |
-          sed -i 's/\r$//' gradlew
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+        run: ./gradlew assembleDebug --no-daemon
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
