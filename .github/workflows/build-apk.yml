@@ -17,14 +17,16 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - name: Install & Build Web Assets
+      - name: Install npm dependencies
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: 1
         run: |
           rm -f package-lock.json
           npm install --legacy-peer-deps
-          npx vite build
-          npx cap sync android
+      - name: Build Vite bundle
+        run: npx vite build
+      - name: Sync Capacitor Android
+        run: npx cap sync android
       - name: Build Debug APK
         working-directory: android
         run: |
