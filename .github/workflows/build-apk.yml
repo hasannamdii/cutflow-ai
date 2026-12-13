@@ -18,9 +18,10 @@ jobs:
           distribution: temurin
           java-version: 21
       - name: Install & Build Web Assets
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: 1
         run: |
-          npm install --legacy-peer-deps --ignore-scripts
-          npx prisma generate
+          npm install --legacy-peer-deps
           npx vite build
           npx cap sync android
       - name: Build Debug APK
