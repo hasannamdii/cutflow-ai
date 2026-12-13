@@ -1,0 +1,6 @@
+{
+  "name": "CutFlow AI",
+  "description": "AI-powered producer and post-production workflow studio for freelance video editors and creative agencies.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

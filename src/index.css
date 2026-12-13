@@ -1,0 +1,185 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Space Grotesk", "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "Outfit", "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-fa: "Vazirmatn", system-ui, -apple-system, sans-serif;
+  --font-fa-display: "Lalezar", "Vazirmatn", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --cf-bg: #090A0F;
+  --cf-nav: #0D0F17;
+  --cf-surface: #121520;
+  --cf-surface-hover: #181C2B;
+  --cf-border: #23283B;
+  --cf-border-strong: #313852;
+  --cf-text: #F4F5F8;
+  --cf-text-muted: #8E95AD;
+  --cf-primary: #6366F1;
+  --cf-primary-hover: #4F46E5;
+  --cf-primary-soft: rgba(99, 102, 241, 0.14);
+}
+
+html.light {
+  color-scheme: light;
+  --cf-bg: #F4F6FB;
+  --cf-nav: #FFFFFF;
+  --cf-surface: #FFFFFF;
+  --cf-surface-hover: #EEF1F8;
+  --cf-border: #DCE1EE;
+  --cf-border-strong: #C5CDE0;
+  --cf-text: #111827;
+  --cf-text-muted: #5A647E;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--cf-bg);
+  color: var(--cf-text);
+  letter-spacing: 0.005em;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: contain;
+  padding-top: env(safe-area-inset-top);
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+h1, h2, h3, h4, .font-display {
+  font-family: var(--font-display);
+  text-wrap: balance;
+}
+
+html[lang="fa"] body,
+html[lang="fa"] input,
+html[lang="fa"] textarea,
+html[lang="fa"] select,
+html[lang="fa"] button {
+  font-family: var(--font-fa);
+  letter-spacing: 0;
+}
+
+html[lang="fa"] h1,
+html[lang="fa"] h2,
+html[lang="fa"] h3,
+html[lang="fa"] h4,
+html[lang="fa"] .font-display {
+  font-family: var(--font-fa);
+  font-weight: 700;
+  letter-spacing: 0;
+}
+
+html[lang="fa"][data-font="editorial"] h1,
+html[lang="fa"][data-font="editorial"] h2 {
+  font-family: var(--font-fa-display);
+  font-weight: 400;
+}
+
+html[data-font="editorial"] h1,
+html[data-font="editorial"] h2 {
+  letter-spacing: -0.015em;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Dynamic Custom Accent Color Overrides */
+.bg-\[\#6366F1\] {
+  background-color: var(--cf-primary) !important;
+}
+.hover\:bg-\[\#4F46E5\]:hover {
+  background-color: var(--cf-primary-hover) !important;
+}
+.border-\[\#6366F1\],
+.focus\:border-\[\#6366F1\]:focus {
+  border-color: var(--cf-primary) !important;
+}
+.text-\[\#818CF8\] {
+  color: var(--cf-primary) !important;
+}
+
+/* Light Mode Surface & Text Overrides */
+html.light .bg-\[\#090A0F\],
+html.light .bg-\[\#090A0F\]\/95 {
+  background-color: #F4F6FB !important;
+}
+html.light .bg-\[\#0D0F17\],
+html.light .bg-\[\#0D0F17\]\/95 {
+  background-color: #F9FAFD !important;
+}
+html.light .bg-\[\#121520\] {
+  background-color: #FFFFFF !important;
+}
+html.light .bg-\[\#181C2B\],
+html.light .hover\:bg-\[\#181C2B\]:hover,
+html.light .hover\:bg-\[\#121520\]:hover {
+  background-color: #EEF1F8 !important;
+}
+html.light .bg-\[\#23283B\] {
+  background-color: #DCE1EE !important;
+}
+html.light .border-\[\#23283B\] {
+  border-color: #DCE1EE !important;
+}
+html.light .text-\[\#F4F5F8\],
+html.light .text-white {
+  color: #111827 !important;
+}
+html.light .bg-\[\#6366F1\],
+html.light .bg-\[\#6366F1\] span,
+html.light .bg-\[\#6366F1\] svg {
+  color: #FFFFFF !important;
+}
+html.light .text-\[\#C5CBDC\] {
+  color: #334155 !important;
+}
+html.light .text-\[\#8E95AD\],
+html.light .text-\[\#A2A9C0\] {
+  color: #5A647E !important;
+}
+html.light .text-\[\#6B728E\] {
+  color: #64748B !important;
+}
+
+/* Subtle scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--cf-bg);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--cf-border);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--cf-border-strong);
+}
+
+/* Date input calendar icon polish */
+input[type="date"]::-webkit-calendar-picker-indicator {
+  filter: invert(0.8);
+  cursor: pointer;
+}
+
+html.light input[type="date"]::-webkit-calendar-picker-indicator {
+  filter: invert(0.2);
+}

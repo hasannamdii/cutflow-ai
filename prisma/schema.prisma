@@ -1,0 +1,97 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Project {
+  id             String          @id @default(cuid())
+  trackingCode   String          @unique
+  title          String
+  clientName     String
+  clientContact  String          @default("")
+  status         String          @default("NEW_REQUEST")
+  priority       String          @default("MEDIUM")
+  deadline       DateTime
+  videoType      String          @default("REELS")
+  aspectRatio    String          @default("9:16")
+  rawFootageLink String          @default("")
+  briefSummary   String          @default("")
+  revisionNotes  String          @default("")
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  footageLinks   FootageLink[]
+  references     ReferenceItem[]
+  revisions      RevisionItem[]
+  researchRuns   ResearchRun[]
+  dailyTasks     DailyTask[]
+}
+
+model DailyTask {
+  id                 String   @id @default(cuid())
+  dateKey            String
+  title              String
+  notes              String   @default("")
+  completed          Boolean  @default(false)
+  priority           String   @default("MEDIUM")
+  reminderDaysBefore Int?     @default(1)
+  reminderDismissed  Boolean  @default(false)
+  projectId          String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  project            Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+}
+
+model FootageLink {
+  id        String   @id @default(cuid())
+  projectId String
+  label     String
+  url       String
+  createdAt DateTime @default(now())
+
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+}
+
+model ReferenceItem {
+  id         String   @id @default(cuid())
+  projectId  String
+  title      String
+  url        String
+  creator    String   @default("")
+  styleNotes String   @default("")
+  source     String   @default("MANUAL")
+  createdAt  DateTime @default(now())
+
+  project    Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+}
+
+model RevisionItem {
+  id        String   @id @default(cuid())
+  projectId String
+  text      String
+  completed Boolean  @default(false)
+  category  String   @default("CLIENT_NOTE")
+  createdAt DateTime @default(now())
+
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+}
+
+model ResearchRun {
+  id                   String   @id @default(cuid())
+  projectId            String
+  platform             String
+  nicheQuery           String
+  hooksJson            String
+  editingStyleJson     String
+  referencesJson       String
+  groundingSourcesJson String   @default("[]")
+  isDemo               Boolean  @default(false)
+  createdAt            DateTime @default(now())
+
+  project              Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+}
