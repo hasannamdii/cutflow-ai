@@ -1,4 +1,5 @@
 import type {
+  AgentChatResponse,
   AppHealthStatus,
   AppLanguage,
   AspectRatio,
@@ -369,5 +370,17 @@ export const api = {
         body: JSON.stringify({ limitPer48h, todayIso, lang }),
       }
     );
+  },
+
+  async runAgentCommand(message: string, lang: AppLanguage = 'en'): Promise<AgentChatResponse> {
+    if (await isOfflineStandalone()) return offlineStore.runAgentCommand(message, lang);
+    const now = new Date();
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate()
+    ).padStart(2, '0')}`;
+    return requestJson<AgentChatResponse>('/api/ai/agent', {
+      method: 'POST',
+      body: JSON.stringify({ message, todayIso, lang }),
+    });
   },
 };

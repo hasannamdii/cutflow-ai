@@ -7,10 +7,11 @@ import { ToastProvider, useToast } from './components/ToastProvider';
 import { api } from './lib/api';
 import { LanguageProvider, useLanguage } from './lib/i18n';
 import { ThemeProvider } from './lib/theme';
-import { CalendarPage } from './pages/CalendarPage';
-import { DashboardPage } from './pages/DashboardPage';
+import { AgentPage } from './pages/AgentPage';
+import { NewProjectPage } from './pages/NewProjectPage';
 import { ProjectWorkspacePage } from './pages/ProjectWorkspacePage';
 import { PublicIntakePage } from './pages/PublicIntakePage';
+import { SchedulePage } from './pages/SchedulePage';
 import { TodoPage } from './pages/TodoPage';
 import {
   computeActiveReminders,
@@ -304,33 +305,11 @@ function CutFlowRoutes() {
           <Route
             path="/"
             element={
-              <DashboardPage
-                projects={projects}
-                loading={loading}
-                onStatusChange={handleStatusChange}
-                onEditProject={(project) => {
-                  setEditingProject(project);
-                  setProjectModalOpen(true);
-                }}
-                onDeleteProject={handleDeleteProject}
-                onOpenMagicIntake={() => setMagicOpen(true)}
-                onOpenNewProject={() => {
-                  setEditingProject(null);
-                  setProjectModalOpen(true);
-                }}
-              />
-            }
-          />
-          <Route
-            path="/calendar"
-            element={
-              <CalendarPage
+              <SchedulePage
                 projects={projects}
                 tasks={tasks}
                 loading={loading}
-                onCreateTask={handleCreateTask}
                 onUpdateTask={handleUpdateTask}
-                onDeleteTask={handleDeleteTask}
               />
             }
           />
@@ -344,6 +323,33 @@ function CutFlowRoutes() {
                 onCreateTask={handleCreateTask}
                 onUpdateTask={handleUpdateTask}
                 onDeleteTask={handleDeleteTask}
+              />
+            }
+          />
+          <Route
+            path="/new-project"
+            element={
+              <NewProjectPage
+                projects={projects}
+                onCreateProject={async (values) => {
+                  const created = await api.createProject(values);
+                  setProjects((prev) => [created, ...prev]);
+                  notify(t.toasts.createdProject(created.title));
+                  return created;
+                }}
+              />
+            }
+          />
+          <Route
+            path="/agent"
+            element={
+              <AgentPage
+                onCreateTask={handleCreateTask}
+                onCreateProject={async (values) => {
+                  const created = await api.createProject(values);
+                  setProjects((prev) => [created, ...prev]);
+                  return created;
+                }}
               />
             }
           />

@@ -2,6 +2,8 @@ import {
   computeConflictWindows,
   dateKeyFromDate,
   isSafeHttpUrl,
+  type AgentAction,
+  type AgentChatResponse,
   type AppHealthStatus,
   type AppLanguage,
   type AspectRatio,
@@ -669,6 +671,104 @@ export const offlineStore = {
           : ['Send rough cuts at least 18h before deadline.', 'Batch same-aspect-ratio edits together.'],
         isDemo: true,
       },
+    };
+  },
+
+  async runAgentCommand(message: string, lang: AppLanguage = 'en'): Promise<AgentChatResponse> {
+    const todayIso = dateKeyFromDate(new Date());
+    const projects = readProjects().slice(0, 10).map((p) => ({
+      id: p.id,
+      title: p.title,
+      clientName: p.clientName,
+      deadline: p.deadline.slice(0, 10),
+      status: p.status,
+    }));
+    const isFa = lang === 'fa' || /[\u0600-\u06FF]/.test(message);
+
+    const direct = await callGeminiDirect(
+      `Today is ${todayIso}. Projects: ${JSON.stringify(projects)}\nUser request: """${message}"""`,
+      'You are CutFlow AI Agent. Return valid JSON with keys "reply" (string) and "actions" (array of {type:"CREATE_TASK",title,dateKey,priority,notes} | {type:"CREATE_PROJECT",title,clientName,deadline,videoType,aspectRatio,priority,briefSummary} | {type:"SCHEDULE_PLAN",title,totalDuration,blocks:[{label,timeRange,priority}]}).' +
+        (isFa ? ' Respond in natural Persian (Farsi).' : '')
+    );
+
+    if (direct) {
+      try {
+        const parsed = JSON.parse(direct) as { reply?: string; actions?: AgentAction[] };
+        if (parsed && typeof parsed.reply === 'string') {
+          return {
+            reply: parsed.reply,
+            actions: Array.isArray(parsed.actions) ? parsed.actions : [],
+            isDemo: false,
+          };
+        }
+      } catch {
+        // fallback below
+      }
+    }
+
+    const lower = message.toLowerCase();
+    if (lower.includes('پروژه') || lower.includes('project') || lower.includes('کلاینت') || lower.includes('client') || lower.includes('ریلز') || lower.includes('reel')) {
+      const extracted = await this.parseMagicIntake(message, lang);
+      return {
+        reply: isFa
+          ? `پروژه «${extracted.title}» ساخته شد و به لیست پروژه‌ها اضافه گردید.`
+          : `Created project "${extracted.title}" and added it to your pipeline.`,
+        actions: [
+          {
+            type: 'CREATE_PROJECT',
+            title: extracted.title,
+            clientName: extracted.clientName,
+            deadline: extracted.deadline,
+            videoType: extracted.videoType,
+            aspectRatio: extracted.aspectRatio,
+            priority: extracted.priority,
+            briefSummary: extracted.briefSummary,
+            rawFootageLink: extracted.rawFootageLink,
+          },
+        ],
+        isDemo: true,
+      };
+    }
+
+    if (lower.includes('تسک') || lower.includes('کار') || lower.includes('task') || lower.includes('todo')) {
+      const cleanTitle = message.replace(/^(یه |یک )?(تسک|کار|add task|create task)\s*(بزن|بساز|اضافه کن|بگذار|for)?\s*/i, '').trim() || (isFa ? 'کار تدوین جدید' : 'New Edit Task');
+      const tomorrow = new Date();
+      tomorrow.setDate(tomorrow.getDate() + (lower.includes('فردا') || lower.includes('tomorrow') ? 1 : 0));
+      const dateKey = dateKeyFromDate(tomorrow);
+      return {
+        reply: isFa
+          ? `تسک «${cleanTitle}» برای تاریخ ${dateKey} به لیست کارها اضافه شد.`
+          : `Added task "${cleanTitle}" for ${dateKey}.`,
+        actions: [
+          {
+            type: 'CREATE_TASK',
+            title: cleanTitle.slice(0, 120),
+            dateKey,
+            priority: lower.includes('فوری') || lower.includes('urgent') ? 'HIGH' : 'MEDIUM',
+            notes: '',
+          },
+        ],
+        isDemo: true,
+      };
+    }
+
+    return {
+      reply: isFa
+        ? 'برنامه پیشنهادی امروز را در ۳ بخش آماده کردم. با زدن دکمه «اعمال در برنامه» به لیست کارها اضافه می‌شود:'
+        : 'Here is a focused 3-block edit plan. Tap Apply to Schedule to add them to your To-Do list:',
+      actions: [
+        {
+          type: 'SCHEDULE_PLAN',
+          title: isFa ? 'برنامه پیشنهادی تدوین' : 'Proposed Edit Plan',
+          totalDuration: '4H 45M',
+          blocks: [
+            { label: isFa ? 'سینک صدا و ساخت پروکسی' : 'Proxy & Beat Sync', timeRange: '13:00–14:30', priority: 'HIGH' },
+            { label: isFa ? 'تدوین اصلی و اصلاح رنگ' : 'VFX Cleanup & Grade', timeRange: '14:30–16:45', priority: 'MEDIUM' },
+            { label: isFa ? 'خروجی نهایی و بازبینی' : '9:16 Master Export', timeRange: '17:00–17:45', priority: 'HIGH' },
+          ],
+        },
+      ],
+      isDemo: true,
     };
   },
 };

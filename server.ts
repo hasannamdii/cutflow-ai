@@ -11,6 +11,7 @@ import {
   GEMINI_MODEL,
   hasLiveGeminiKey,
   parseMagicIntake,
+  runAgentCommand,
 } from './src/server/ai.ts';
 import {
   ensureSeedData,
@@ -755,6 +756,46 @@ async function createApp() {
       console.error('[CutFlow AI] Workload Analyzer Error:', error);
       res.status(502).json({
         error: formatGeminiError(error, 'AI Workload Analyzer'),
+      });
+    }
+  });
+
+  // AI Agent Command Hub
+  app.post('/api/ai/agent', async (req: Request, res: Response) => {
+    try {
+      const schema = z.object({
+        message: z.string().trim().min(2, 'Enter a command for the AI Agent').max(4000),
+        todayIso: z.string().trim().optional(),
+        lang: z.enum(['en', 'fa']).optional().default('en'),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid agent message' });
+        return;
+      }
+
+      const todayIso =
+        parsed.data.todayIso && /^\d{4}-\d{2}-\d{2}$/.test(parsed.data.todayIso)
+          ? parsed.data.todayIso
+          : new Date().toISOString().slice(0, 10);
+
+      const rawProjects = await prisma.project.findMany({
+        orderBy: { deadline: 'asc' },
+        include: { footageLinks: true, references: true, revisions: true },
+      });
+
+      const result = await runAgentCommand({
+        message: parsed.data.message,
+        todayIso,
+        lang: parsed.data.lang,
+        projects: rawProjects.map(serializeProject),
+      });
+
+      res.json(result);
+    } catch (error) {
+      console.error('[CutFlow AI] Agent Error:', error);
+      res.status(502).json({
+        error: formatGeminiError(error, 'AI Agent'),
       });
     }
   });

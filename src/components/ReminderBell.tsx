@@ -166,7 +166,7 @@ export function ReminderBell({
     if (alert.kind === 'DEADLINE' && alert.projectId) {
       navigate(`/projects/${alert.projectId}`);
     } else {
-      navigate(`/calendar?date=${encodeURIComponent(alert.dateKey)}`);
+      navigate(`/todos`);
     }
   };
 

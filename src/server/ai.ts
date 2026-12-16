@@ -1,11 +1,14 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import {
   isSafeHttpUrl,
+  type AgentAction,
+  type AgentChatResponse,
   type AppLanguage,
   type AspectRatio,
   type MagicIntakeExtracted,
   type ProjectDTO,
   type ProjectPriority,
+  type TaskPriority,
   type VideoType,
   type WorkloadConflictWindow,
   type WorkloadOptimizationPlan,
@@ -562,6 +565,176 @@ export async function analyzeWorkloadSchedule(input: {
     riskAssessment: parsed.riskAssessment || '',
     recommendedOrder: Array.isArray(parsed.recommendedOrder) ? parsed.recommendedOrder : [],
     tacticalTips: Array.isArray(parsed.tacticalTips) ? parsed.tacticalTips : [],
+    isDemo: false,
+  };
+}
+
+function buildDemoAgentResponse(message: string, todayIso: string, lang: AppLanguage): AgentChatResponse {
+  const lower = message.toLowerCase();
+  const isFa = lang === 'fa' || /[\u0600-\u06FF]/.test(message);
+
+  if (lower.includes('پروژه') || lower.includes('project') || lower.includes('کلاینت') || lower.includes('client') || lower.includes('ریلز') || lower.includes('reel')) {
+    const extracted = buildDemoMagicIntake(message, todayIso);
+    return {
+      reply: isFa
+        ? `پروژه «${extracted.title}» را با مشخصات مورد نظر آماده و به بخش پروژه‌ها اضافه کردم.`
+        : `Created project "${extracted.title}" and added it to your pipeline.`,
+      actions: [
+        {
+          type: 'CREATE_PROJECT',
+          title: extracted.title,
+          clientName: extracted.clientName,
+          deadline: extracted.deadline,
+          videoType: extracted.videoType,
+          aspectRatio: extracted.aspectRatio,
+          priority: extracted.priority,
+          briefSummary: extracted.briefSummary,
+          rawFootageLink: extracted.rawFootageLink,
+        },
+      ],
+      isDemo: true,
+    };
+  }
+
+  if (lower.includes('تسک') || lower.includes('کار') || lower.includes('task') || lower.includes('todo') || lower.includes('یادآور')) {
+    const dateKey = resolveRelativeDateFallback(message, todayIso);
+    const cleanTitle = message.replace(/^(یه |یک )?(تسک|کار|add task|create task)\s*(بزن|بساز|اضافه کن|بگذار|for)?\s*/i, '').trim() || (isFa ? 'کار تدوین جدید' : 'New Edit Task');
+    return {
+      reply: isFa
+        ? `تسک «${cleanTitle}» برای تاریخ ${dateKey} به لیست کارها اضافه شد.`
+        : `Added task "${cleanTitle}" for ${dateKey} to your To-Do list.`,
+      actions: [
+        {
+          type: 'CREATE_TASK',
+          title: cleanTitle.slice(0, 120),
+          dateKey,
+          priority: lower.includes('فوری') || lower.includes('urgent') ? 'HIGH' : 'MEDIUM',
+          notes: '',
+        },
+      ],
+      isDemo: true,
+    };
+  }
+
+  return {
+    reply: isFa
+      ? 'برنامه پیشنهادی تدوین برای امروز را به ۳ بلاک زمانی تقسیم کردم. می‌توانید با یک کلیک آن را به لیست کارها و زمان‌بندی اضافه کنید:'
+      : 'I broke your delivery into three focused edit blocks. Tap Apply to Schedule to add them to your To-Do list:',
+    actions: [
+      {
+        type: 'SCHEDULE_PLAN',
+        title: isFa ? 'برنامه پیشنهادی تدوین' : 'Proposed Edit Plan',
+        totalDuration: '4H 45M',
+        blocks: [
+          { label: isFa ? 'سینک صدا و ساخت پروکسی' : 'Proxy & Beat Sync', timeRange: '13:00–14:30', priority: 'HIGH' },
+          { label: isFa ? 'تدوین اصلی و اصلاح رنگ' : 'VFX Cleanup & Grade', timeRange: '14:30–16:45', priority: 'MEDIUM' },
+          { label: isFa ? 'خروجی نهایی و بازبینی' : '9:16 Master Export', timeRange: '17:00–17:45', priority: 'HIGH' },
+        ],
+      },
+    ],
+    isDemo: true,
+  };
+}
+
+export async function runAgentCommand(input: {
+  message: string;
+  todayIso: string;
+  lang: AppLanguage;
+  projects: ProjectDTO[];
+}): Promise<AgentChatResponse> {
+  if (!hasLiveGeminiKey()) {
+    return buildDemoAgentResponse(input.message, input.todayIso, input.lang);
+  }
+
+  const ai = getGeminiClient();
+  const projectList = input.projects.slice(0, 12).map((p) => ({
+    id: p.id,
+    title: p.title,
+    clientName: p.clientName,
+    deadline: p.deadline.slice(0, 10),
+    status: p.status,
+  }));
+
+  const isFa = input.lang === 'fa' || /[\u0600-\u06FF]/.test(input.message);
+
+  const response = await callWithRetry(() =>
+    ai.models.generateContent({
+      model: GEMINI_MODEL,
+      contents: `Today's date is ${input.todayIso}.\nExisting projects: ${JSON.stringify(projectList)}\nUser request: """${input.message}"""`,
+      config: {
+        systemInstruction:
+          'You are CutFlow AI Agent, an intelligent post-production assistant for a video editor. ' +
+          'Analyze the user\'s request and decide what concrete actions to take:\n' +
+          '1. If the user asks to add/create a task/todo/reminder (e.g. "یه تسک بزن...", "add task..."), output a CREATE_TASK action with title, dateKey (YYYY-MM-DD resolved from today\'s date), priority (LOW|MEDIUM|HIGH), optional notes, and optional matching projectId.\n' +
+          '2. If the user asks to add/create a project or pastes a client brief/description (e.g. "یه پروژه اضافه کن...", "new project for..."), output a CREATE_PROJECT action with title, clientName, deadline (YYYY-MM-DD), videoType (REELS|YOUTUBE|AD|DOCUMENTARY), aspectRatio (9:16|16:9|1:1), priority (LOW|MEDIUM|HIGH|URGENT), briefSummary, and optional rawFootageLink.\n' +
+          '3. If the user asks to plan their day, schedule edits, or optimize time, output a SCHEDULE_PLAN action with title, totalDuration (e.g. "4H 30M"), and blocks ([{label, timeRange, priority}]).\n' +
+          '4. You can also combine multiple actions if asked.\n' +
+          (isFa
+            ? 'Write "reply", task/project titles, notes, briefSummary, and block labels in natural fluent Persian (Farsi), while keeping enum values and YYYY-MM-DD dates in ASCII.'
+            : 'Write "reply" and descriptions in concise, production-savvy English.') +
+          '\nReturn strictly valid JSON with keys "reply" (string) and "actions" (array).',
+        responseMimeType: 'application/json',
+      },
+    })
+  );
+
+  const parsed = JSON.parse(extractJsonBlock(response.text ?? '{}')) as {
+    reply?: string;
+    actions?: Array<Record<string, unknown>>;
+  };
+
+  const actions: AgentAction[] = [];
+  for (const raw of Array.isArray(parsed.actions) ? parsed.actions : []) {
+    const type = String(raw?.type ?? '').toUpperCase();
+    if (type === 'CREATE_TASK') {
+      const dateRaw = String(raw.dateKey ?? '').trim();
+      actions.push({
+        type: 'CREATE_TASK',
+        title: String(raw.title ?? 'New Task').trim(),
+        dateKey: /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : input.todayIso,
+        priority: (['LOW', 'MEDIUM', 'HIGH'].includes(String(raw.priority).toUpperCase())
+          ? String(raw.priority).toUpperCase()
+          : 'MEDIUM') as TaskPriority,
+        notes: String(raw.notes ?? '').trim(),
+        projectId: raw.projectId ? String(raw.projectId) : null,
+      });
+    } else if (type === 'CREATE_PROJECT') {
+      const vt = normalizeVideoType(String(raw.videoType ?? 'REELS'));
+      const dlRaw = String(raw.deadline ?? '').trim();
+      actions.push({
+        type: 'CREATE_PROJECT',
+        title: String(raw.title ?? 'New Project').trim(),
+        clientName: String(raw.clientName ?? 'Client').trim(),
+        deadline: /^\d{4}-\d{2}-\d{2}$/.test(dlRaw) ? dlRaw : resolveRelativeDateFallback(input.message, input.todayIso),
+        videoType: vt,
+        aspectRatio: normalizeAspectRatio(String(raw.aspectRatio ?? ''), vt),
+        priority: normalizePriority(String(raw.priority ?? 'MEDIUM')),
+        briefSummary: String(raw.briefSummary ?? '').trim(),
+        rawFootageLink: isSafeHttpUrl(String(raw.rawFootageLink ?? '')) ? String(raw.rawFootageLink).trim() : '',
+      });
+    } else if (type === 'SCHEDULE_PLAN') {
+      const blocksRaw = Array.isArray(raw.blocks) ? raw.blocks : [];
+      actions.push({
+        type: 'SCHEDULE_PLAN',
+        title: String(raw.title ?? 'Proposed Edit Plan').trim(),
+        totalDuration: String(raw.totalDuration ?? '3H').trim(),
+        blocks: blocksRaw.map((b) => {
+          const obj = b as Record<string, unknown>;
+          return {
+            label: String(obj.label ?? 'Edit Block').trim(),
+            timeRange: String(obj.timeRange ?? '14:00–15:30').trim(),
+            priority: (['LOW', 'MEDIUM', 'HIGH'].includes(String(obj.priority).toUpperCase())
+              ? String(obj.priority).toUpperCase()
+              : 'MEDIUM') as TaskPriority,
+          };
+        }),
+      });
+    }
+  }
+
+  return {
+    reply: String(parsed.reply ?? (isFa ? 'انجام شد.' : 'Done.')).trim(),
+    actions,
     isDemo: false,
   };
 }

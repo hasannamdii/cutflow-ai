@@ -4,12 +4,12 @@ export type ThemeMode = 'dark' | 'light';
 export type FontPreset = 'modern' | 'editorial';
 
 export const ACCENT_PRESETS = [
+  { name: 'Cobalt Blue', hex: '#2563EB' },
   { name: 'Indigo', hex: '#6366F1' },
+  { name: 'Cerulean', hex: '#00668A' },
   { name: 'Emerald', hex: '#10B981' },
   { name: 'Rose', hex: '#F43F5E' },
   { name: 'Amber', hex: '#F59E0B' },
-  { name: 'Cyan', hex: '#06B6D4' },
-  { name: 'Violet', hex: '#8B5CF6' },
 ];
 
 const MODE_KEY = 'cutflow_theme_mode';
@@ -52,9 +52,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [accentColor, setAccentColor] = useState<string>(() => {
     try {
       const saved = window.localStorage.getItem(ACCENT_KEY);
-      return saved && /^#[0-9a-fA-F]{6}$/.test(saved) ? saved : '#6366F1';
+      return saved && /^#[0-9a-fA-F]{6}$/.test(saved) ? saved : '#2563EB';
     } catch {
-      return '#6366F1';
+      return '#2563EB';
     }
   });
 
@@ -95,7 +95,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       setFontPreset,
       resetTheme: () => {
         setMode('dark');
-        setAccentColor('#6366F1');
+        setAccentColor('#2563EB');
         setFontPreset('modern');
       },
     }),

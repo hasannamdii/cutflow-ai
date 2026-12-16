@@ -1,49 +1,87 @@
 @import "tailwindcss";
 
 @theme {
-  --font-display: "Space Grotesk", "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
-  --font-sans: "Outfit", "DM Sans", system-ui, -apple-system, sans-serif;
-  --font-fa: "Vazirmatn", system-ui, -apple-system, sans-serif;
-  --font-fa-display: "Lalezar", "Vazirmatn", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: "Instrument Sans", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-fa: "Vazirmatn", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-mono: "Spline Sans Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
 :root {
   color-scheme: dark;
-  --cf-bg: #090A0F;
-  --cf-nav: #0D0F17;
-  --cf-surface: #121520;
-  --cf-surface-hover: #181C2B;
-  --cf-border: #23283B;
-  --cf-border-strong: #313852;
-  --cf-text: #F4F5F8;
-  --cf-text-muted: #8E95AD;
-  --cf-primary: #6366F1;
-  --cf-primary-hover: #4F46E5;
-  --cf-primary-soft: rgba(99, 102, 241, 0.14);
+  --cf-bg: #0B0E14;
+  --cf-nav: #10131A;
+  --cf-surface: #191C22;
+  --cf-surface-card: rgba(29, 32, 38, 0.78);
+  --cf-surface-high: #272A31;
+  --cf-surface-hover: #272A31;
+  --cf-border: rgba(67, 70, 85, 0.42);
+  --cf-border-strong: #434655;
+  --cf-text: #E1E2EB;
+  --cf-text-muted: #C3C6D7;
+  --cf-text-subtle: #8D90A0;
+  --cf-primary: #2563EB;
+  --cf-primary-hover: #1D4ED8;
+  --cf-primary-text: #B4C5FF;
+  --cf-primary-soft: rgba(37, 99, 235, 0.2);
+  --cf-secondary: #7BD0FF;
+  --cf-tertiary: #FFB596;
+  --cf-tertiary-soft: rgba(188, 72, 0, 0.28);
+  --cf-hero-gradient: linear-gradient(180deg, rgba(37, 99, 235, 0.42) 0%, #10131A 34%, #0B0E14 100%);
 }
 
 html.light {
   color-scheme: light;
-  --cf-bg: #F4F6FB;
-  --cf-nav: #FFFFFF;
+  --cf-bg: #F9F9FF;
+  --cf-nav: rgba(255, 255, 255, 0.85);
   --cf-surface: #FFFFFF;
-  --cf-surface-hover: #EEF1F8;
-  --cf-border: #DCE1EE;
-  --cf-border-strong: #C5CDE0;
-  --cf-text: #111827;
-  --cf-text-muted: #5A647E;
+  --cf-surface-card: rgba(255, 255, 255, 0.88);
+  --cf-surface-high: #ECEDF6;
+  --cf-surface-hover: #E6E8F1;
+  --cf-border: rgba(195, 198, 215, 0.55);
+  --cf-border-strong: #C3C6D7;
+  --cf-text: #191C22;
+  --cf-text-muted: #434655;
+  --cf-text-subtle: #737686;
+  --cf-primary: #2563EB;
+  --cf-primary-hover: #004AC6;
+  --cf-primary-text: #004AC6;
+  --cf-primary-soft: rgba(37, 99, 235, 0.12);
+  --cf-secondary: #00668A;
+  --cf-tertiary: #943700;
+  --cf-tertiary-soft: rgba(188, 72, 0, 0.12);
+  --cf-hero-gradient: linear-gradient(180deg, rgba(37, 99, 235, 0.14) 0%, #F2F3FC 28%, #F9F9FF 100%);
 }
 
 body {
   font-family: var(--font-sans);
-  background-color: var(--cf-bg);
+  background: var(--cf-bg);
   color: var(--cf-text);
-  letter-spacing: 0.005em;
+  letter-spacing: 0;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   -webkit-tap-highlight-color: transparent;
   overscroll-behavior-y: contain;
   padding-top: env(safe-area-inset-top);
   transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.cf-app-bg {
+  background: var(--cf-hero-gradient);
+}
+
+.cf-glass {
+  background: var(--cf-surface-card);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid var(--cf-border);
+}
+
+.cf-glass-header {
+  background: color-mix(in srgb, var(--cf-nav) 72%, transparent);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  border-bottom: 1px solid var(--cf-border);
 }
 
 .pb-safe {
@@ -67,30 +105,20 @@ html[lang="fa"] body,
 html[lang="fa"] input,
 html[lang="fa"] textarea,
 html[lang="fa"] select,
-html[lang="fa"] button {
-  font-family: var(--font-fa);
-  letter-spacing: 0;
-}
-
+html[lang="fa"] button,
 html[lang="fa"] h1,
 html[lang="fa"] h2,
 html[lang="fa"] h3,
 html[lang="fa"] h4,
 html[lang="fa"] .font-display {
   font-family: var(--font-fa);
-  font-weight: 700;
   letter-spacing: 0;
 }
 
-html[lang="fa"][data-font="editorial"] h1,
-html[lang="fa"][data-font="editorial"] h2 {
-  font-family: var(--font-fa-display);
-  font-weight: 400;
-}
-
-html[data-font="editorial"] h1,
-html[data-font="editorial"] h2 {
-  letter-spacing: -0.015em;
+html[lang="fa"] h1,
+html[lang="fa"] h2,
+html[lang="fa"] .font-display {
+  font-weight: 700;
 }
 
 .tabular-nums {
@@ -109,17 +137,17 @@ html[data-font="editorial"] h2 {
   border-color: var(--cf-primary) !important;
 }
 .text-\[\#818CF8\] {
-  color: var(--cf-primary) !important;
+  color: var(--cf-primary-text) !important;
 }
 
-/* Light Mode Surface & Text Overrides */
+/* Light Mode Legacy Class Compatibility (ProjectWorkspacePage, Modals) */
 html.light .bg-\[\#090A0F\],
 html.light .bg-\[\#090A0F\]\/95 {
-  background-color: #F4F6FB !important;
+  background-color: #F9F9FF !important;
 }
 html.light .bg-\[\#0D0F17\],
 html.light .bg-\[\#0D0F17\]\/95 {
-  background-color: #F9FAFD !important;
+  background-color: #F2F3FC !important;
 }
 html.light .bg-\[\#121520\] {
   background-color: #FFFFFF !important;
@@ -127,17 +155,17 @@ html.light .bg-\[\#121520\] {
 html.light .bg-\[\#181C2B\],
 html.light .hover\:bg-\[\#181C2B\]:hover,
 html.light .hover\:bg-\[\#121520\]:hover {
-  background-color: #EEF1F8 !important;
+  background-color: #ECEDF6 !important;
 }
 html.light .bg-\[\#23283B\] {
-  background-color: #DCE1EE !important;
+  background-color: #E1E2EB !important;
 }
 html.light .border-\[\#23283B\] {
-  border-color: #DCE1EE !important;
+  border-color: #C3C6D7 !important;
 }
 html.light .text-\[\#F4F5F8\],
 html.light .text-white {
-  color: #111827 !important;
+  color: #191C22 !important;
 }
 html.light .bg-\[\#6366F1\],
 html.light .bg-\[\#6366F1\] span,
@@ -145,36 +173,31 @@ html.light .bg-\[\#6366F1\] svg {
   color: #FFFFFF !important;
 }
 html.light .text-\[\#C5CBDC\] {
-  color: #334155 !important;
+  color: #434655 !important;
 }
 html.light .text-\[\#8E95AD\],
 html.light .text-\[\#A2A9C0\] {
-  color: #5A647E !important;
+  color: #434655 !important;
 }
 html.light .text-\[\#6B728E\] {
-  color: #64748B !important;
+  color: #737686 !important;
 }
 
 /* Subtle scrollbars */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: var(--cf-bg);
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--cf-border);
-  border-radius: 4px;
-}
-
-::-webkit-scrollbar-thumb:hover {
   background: var(--cf-border-strong);
+  border-radius: 9999px;
 }
 
-/* Date input calendar icon polish */
 input[type="date"]::-webkit-calendar-picker-indicator {
   filter: invert(0.8);
   cursor: pointer;

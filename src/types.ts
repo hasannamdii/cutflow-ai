@@ -138,6 +138,39 @@ export interface AppHealthStatus {
   projectCount: number;
 }
 
+export type AgentAction =
+  | {
+      type: 'CREATE_TASK';
+      title: string;
+      dateKey: string;
+      priority: TaskPriority;
+      notes?: string;
+      projectId?: string | null;
+    }
+  | {
+      type: 'CREATE_PROJECT';
+      title: string;
+      clientName: string;
+      deadline: string;
+      videoType: VideoType;
+      aspectRatio: AspectRatio;
+      priority: ProjectPriority;
+      briefSummary?: string;
+      rawFootageLink?: string;
+    }
+  | {
+      type: 'SCHEDULE_PLAN';
+      title: string;
+      totalDuration: string;
+      blocks: Array<{ label: string; timeRange: string; priority?: TaskPriority }>;
+    };
+
+export interface AgentChatResponse {
+  reply: string;
+  actions: AgentAction[];
+  isDemo: boolean;
+}
+
 export const PROJECT_STATUS_META: Record<
   ProjectStatus,
   { label: string; shortLabel: string; dotClass: string; textClass: string }
