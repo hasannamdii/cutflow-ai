@@ -5,7 +5,7 @@ const config: CapacitorConfig = {
   appName: 'CutFlow AI',
   webDir: 'dist',
   server: {
-    androidScheme: 'http',
+    androidScheme: 'https',
   },
 };
 

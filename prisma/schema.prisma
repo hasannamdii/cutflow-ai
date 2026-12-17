@@ -41,6 +41,7 @@ model DailyTask {
   reminderDaysBefore Int?     @default(1)
   reminderDismissed  Boolean  @default(false)
   projectId          String?
+  subtasksJson       String   @default("[]")
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 

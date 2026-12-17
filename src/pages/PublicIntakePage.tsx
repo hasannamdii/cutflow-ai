@@ -9,6 +9,7 @@ import {
   Loader2,
   Send,
 } from 'lucide-react';
+import { LocalizedDateInput } from '../components/LocalizedDateInput';
 import { api } from '../lib/api';
 import { useLanguage } from '../lib/i18n';
 import {
@@ -30,7 +31,7 @@ function defaultClientDeadline(): string {
 export function PublicIntakePage({
   onOrderCreated,
 }: {
-  onOrderCreated?: (project: ProjectDTO) => void;
+  onOrderCreated?: (project?: ProjectDTO) => void;
 }) {
   const { lang, isRtl, toggleLang, t } = useLanguage();
   const [clientName, setClientName] = useState('');
@@ -46,8 +47,11 @@ export function PublicIntakePage({
   const [error, setError] = useState('');
   const [receipt, setReceipt] = useState<{
     trackingCode: string;
-    project: ProjectDTO;
-    isDemo: boolean;
+    title: string;
+    clientName: string;
+    videoType: VideoType;
+    aspectRatio: AspectRatio;
+    notes: string;
   } | null>(null);
 
   const handleVideoTypeChange = (nextType: VideoType) => {
@@ -86,7 +90,14 @@ export function PublicIntakePage({
         notes: notes.trim(),
         lang,
       });
-      setReceipt(result);
+      setReceipt({
+        trackingCode: result.trackingCode,
+        title: title.trim(),
+        clientName: clientName.trim(),
+        videoType,
+        aspectRatio,
+        notes: notes.trim(),
+      });
       onOrderCreated?.(result.project);
     } catch (err) {
       setError((err as Error).message);
@@ -269,14 +280,13 @@ export function PublicIntakePage({
                   >
                     {t.intake.deadlineLabel}
                   </label>
-                  <input
-                    id="intake-deadline"
-                    type="date"
-                    value={deadline}
-                    onChange={(e) => setDeadline(e.target.value)}
-                    required
-                    className="w-full rounded-md border border-[#23283B] bg-[#0D0F17] px-3 py-2.5 font-mono text-[13px] text-[#F4F5F8] focus:border-[#6366F1] focus:outline-none"
-                  />
+                  <div className="rounded-md border border-[#23283B] bg-[#0D0F17] px-3 py-1.5">
+                    <LocalizedDateInput
+                      value={deadline}
+                      onChange={setDeadline}
+                      ariaLabel={t.intake.deadlineLabel}
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -376,22 +386,24 @@ export function PublicIntakePage({
                 </p>
               </div>
               <div className="text-start sm:text-end text-[12.5px] text-[#8E95AD] space-y-0.5">
-                <p className="text-[#F4F5F8] font-medium">{receipt.project.title}</p>
+                <p className="text-[#F4F5F8] font-medium">{receipt.title}</p>
                 <p>
-                  {receipt.project.clientName} · {t.videoType[receipt.project.videoType]} ·{' '}
-                  <span className="font-mono">{receipt.project.aspectRatio}</span>
+                  {receipt.clientName} · {t.videoType[receipt.videoType]} ·{' '}
+                  <span className="font-mono">{receipt.aspectRatio}</span>
                 </p>
               </div>
             </div>
 
-            <div className="mt-6">
-              <p className="text-[12px] font-medium text-[#8E95AD] mb-2">
-                {t.intake.aiBriefLabel}
-              </p>
-              <div className="rounded-lg border border-[#23283B] bg-[#0D0F17] p-4 text-[13.5px] leading-relaxed text-[#C5CBDC] whitespace-pre-line">
-                {receipt.project.briefSummary}
+            {receipt.notes && (
+              <div className="mt-6">
+                <p className="text-[12px] font-medium text-[#8E95AD] mb-2">
+                  {t.intake.aiBriefLabel}
+                </p>
+                <div className="rounded-lg border border-[#23283B] bg-[#0D0F17] p-4 text-[13.5px] leading-relaxed text-[#C5CBDC] whitespace-pre-line">
+                  {receipt.notes}
+                </div>
               </div>
-            </div>
+            )}
 
             <div className="mt-7 flex flex-wrap items-center gap-3">
               <button

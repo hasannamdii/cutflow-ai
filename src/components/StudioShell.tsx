@@ -3,6 +3,7 @@ import { NavLink, useLocation } from 'react-router-dom';
 import {
   Calendar,
   Globe,
+  HelpCircle,
   ListTodo,
   Moon,
   Palette,
@@ -14,6 +15,7 @@ import { useLanguage } from '../lib/i18n';
 import { toLocalizedDigits } from '../lib/jalali';
 import { useTheme } from '../lib/theme';
 import type { AppHealthStatus, ProjectDTO, ReminderAlertDTO } from '../types';
+import { HelpCenterModal } from './HelpCenterModal';
 import { ReminderBell } from './ReminderBell';
 import { ThemeSettingsModal } from './ThemeSettingsModal';
 
@@ -26,6 +28,7 @@ interface StudioShellProps {
   onDismissReminder: (alert: ReminderAlertDTO) => Promise<void>;
   onOpenMagicIntake?: () => void;
   onOpenNewProject?: () => void;
+  onReplayOnboarding?: () => void;
   children: React.ReactNode;
 }
 
@@ -35,12 +38,14 @@ export function StudioShell({
   reminders,
   onCompleteTaskReminder,
   onDismissReminder,
+  onReplayOnboarding,
   children,
 }: StudioShellProps) {
   const location = useLocation();
   const { lang, toggleLang } = useLanguage();
   const { mode, toggleMode } = useTheme();
   const [themeOpen, setThemeOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
 
   const isFa = lang === 'fa';
   const activeCount = projects.filter((p) => p.status !== 'DELIVERED').length;
@@ -102,9 +107,9 @@ export function StudioShell({
 
   return (
     <div className="min-h-screen cf-app-bg flex flex-col">
-      <div className="w-full max-w-[540px] mx-auto flex-1 flex flex-col pb-28">
-        {/* Frosted iOS Sticky Header */}
-        <header className="sticky top-0 z-20 cf-glass-header px-4 pt-4 pb-3 flex items-end justify-between gap-2">
+      <div className="w-full max-w-[540px] md:max-w-4xl lg:max-w-5xl mx-auto flex-1 flex flex-col pb-32">
+        {/* Frosted iOS Sticky Header with Safe-Area Top */}
+        <header className="sticky top-0 z-20 cf-glass-header px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-3 flex items-end justify-between gap-2">
           <div className="min-w-0 flex flex-col gap-0.5">
             <span className="font-mono text-[11px] font-medium text-[#818CF8] tabular-nums truncate">
               {monoSubtitle}
@@ -117,10 +122,20 @@ export function StudioShell({
           <div className="flex items-center gap-1.5 shrink-0 pb-0.5">
             <button
               type="button"
+              onClick={() => setHelpOpen(true)}
+              aria-label={isFa ? 'راهنما' : 'Help'}
+              title={isFa ? 'راهنما' : 'Help'}
+              className="inline-flex items-center justify-center w-10 h-10 rounded-full cf-glass text-[#818CF8] hover:opacity-85 transition-opacity cursor-pointer"
+            >
+              <HelpCircle className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
               onClick={toggleMode}
               aria-label={mode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
               title={mode === 'dark' ? 'Light Mode' : 'Dark Mode'}
-              className="inline-flex items-center justify-center w-9 h-9 rounded-full cf-glass text-[#818CF8] hover:opacity-85 transition-opacity cursor-pointer"
+              className="inline-flex items-center justify-center w-10 h-10 rounded-full cf-glass text-[#818CF8] hover:opacity-85 transition-opacity cursor-pointer"
             >
               {mode === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
@@ -130,7 +145,7 @@ export function StudioShell({
               onClick={() => setThemeOpen(true)}
               aria-label="Theme & Color Picker"
               title={isFa ? 'تم و رنگ‌بندی' : 'Theme & Colors'}
-              className="inline-flex items-center justify-center w-9 h-9 rounded-full cf-glass text-[#818CF8] hover:opacity-85 transition-opacity cursor-pointer"
+              className="inline-flex items-center justify-center w-10 h-10 rounded-full cf-glass text-[#818CF8] hover:opacity-85 transition-opacity cursor-pointer"
             >
               <Palette className="h-4 w-4" />
             </button>
@@ -139,7 +154,7 @@ export function StudioShell({
               type="button"
               onClick={toggleLang}
               aria-label="Switch language"
-              className="inline-flex items-center gap-1 h-9 px-2.5 rounded-full cf-glass text-[11.5px] font-semibold text-[#C5CBDC] hover:opacity-85 transition-opacity cursor-pointer"
+              className="inline-flex items-center gap-1 h-10 px-3 rounded-full cf-glass text-[12px] font-semibold text-[#C5CBDC] hover:opacity-85 transition-opacity cursor-pointer"
             >
               <Globe className="h-3.5 w-3.5 text-[#818CF8]" />
               <span>{lang === 'fa' ? 'EN' : 'فا'}</span>
@@ -160,7 +175,7 @@ export function StudioShell({
       {/* Floating Frosted iOS 4-Tab Bar */}
       <nav
         aria-label="Primary navigation"
-        className="fixed bottom-3 inset-x-3 max-w-[496px] mx-auto z-30 rounded-2xl cf-glass shadow-xl px-2 py-1.5 grid grid-cols-4 gap-1 pb-safe"
+        className="fixed bottom-3 inset-x-3 max-w-[496px] md:max-w-xl mx-auto z-30 rounded-2xl cf-glass shadow-xl px-2 py-1.5 grid grid-cols-4 gap-1 pb-[max(0.375rem,env(safe-area-inset-bottom))]"
       >
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -186,7 +201,12 @@ export function StudioShell({
         })}
       </nav>
 
-      <ThemeSettingsModal open={themeOpen} onClose={() => setThemeOpen(false)} />
+      <ThemeSettingsModal
+        open={themeOpen}
+        onClose={() => setThemeOpen(false)}
+        onReplayOnboarding={onReplayOnboarding}
+      />
+      <HelpCenterModal open={helpOpen} onClose={() => setHelpOpen(false)} />
     </div>
   );
 }

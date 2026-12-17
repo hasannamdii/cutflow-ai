@@ -14,6 +14,12 @@ export type VideoType = 'REELS' | 'YOUTUBE' | 'AD' | 'DOCUMENTARY';
 
 export type AspectRatio = '9:16' | '16:9' | '1:1';
 
+export interface SubtaskItemDTO {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
 export interface DailyTaskDTO {
   id: string;
   dateKey: string; // YYYY-MM-DD
@@ -25,6 +31,7 @@ export interface DailyTaskDTO {
   reminderDismissed: boolean;
   projectId: string | null;
   projectTitle?: string | null;
+  subtasks?: SubtaskItemDTO[];
   createdAt: string;
   updatedAt: string;
 }
@@ -131,11 +138,22 @@ export interface WorkloadOptimizationPlan {
   isDemo: boolean;
 }
 
+export type AiProviderId = 'gemini' | 'openai' | 'openrouter' | 'groq' | 'custom';
+
+export interface UserAiConfig {
+  enabled: boolean;
+  provider: AiProviderId;
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+  temperature: number;
+}
+
 export interface AppHealthStatus {
   ok: boolean;
   aiMode: 'LIVE' | 'DEMO';
-  model: string;
-  projectCount: number;
+  model?: string;
+  projectCount?: number;
 }
 
 export type AgentAction =
@@ -372,8 +390,8 @@ export function computeActiveReminders(
   for (const task of tasks) {
     if (task.completed || task.reminderDismissed || task.reminderDaysBefore === null) continue;
     const daysUntil = daysUntilDateKey(task.dateKey);
-    // Trigger when task is within its reminder lead window (e.g., 1 day before, same day, or overdue)
-    if (daysUntil <= task.reminderDaysBefore && daysUntil >= -7) {
+    // Trigger when task is within its reminder lead window (including all overdue tasks until handled)
+    if (daysUntil <= task.reminderDaysBefore) {
       alerts.push({
         id: `task-${task.id}`,
         kind: 'TASK',
@@ -394,8 +412,8 @@ export function computeActiveReminders(
     const dateKey = formatDateInputValue(project.deadline);
     if (!dateKey) continue;
     const daysUntil = daysUntilDateKey(dateKey);
-    // Automatically remind editors 1 day before or on deadline day
-    if (daysUntil <= 1 && daysUntil >= -3) {
+    // Automatically remind editors 1 day before, on deadline day, and while overdue
+    if (daysUntil <= 1) {
       alerts.push({
         id: `deadline-${project.id}`,
         kind: 'DEADLINE',

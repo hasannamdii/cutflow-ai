@@ -1,20 +1,33 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { MagicIntakeModal } from './components/MagicIntakeModal';
+import { OnboardingModal } from './components/OnboardingModal';
 import { ProjectFormModal } from './components/ProjectFormModal';
 import { StudioShell } from './components/StudioShell';
 import { ToastProvider, useToast } from './components/ToastProvider';
-import { api } from './lib/api';
+import { api, setServerToken, UnauthorizedError } from './lib/api';
 import { LanguageProvider, useLanguage } from './lib/i18n';
+import {
+  cancelProjectNotification,
+  cancelTaskNotification,
+  initNativeNotifications,
+  isNativeApp,
+  registerHardwareBackHandler,
+  syncProjectNotification,
+  syncTaskNotification,
+} from './lib/nativePlatform';
 import { ThemeProvider } from './lib/theme';
 import { AgentPage } from './pages/AgentPage';
 import { NewProjectPage } from './pages/NewProjectPage';
 import { ProjectWorkspacePage } from './pages/ProjectWorkspacePage';
 import { PublicIntakePage } from './pages/PublicIntakePage';
+import { PublicTrackPage } from './pages/PublicTrackPage';
 import { SchedulePage } from './pages/SchedulePage';
 import { TodoPage } from './pages/TodoPage';
 import {
   computeActiveReminders,
+  formatDateInputValue,
   type AppHealthStatus,
   type AspectRatio,
   type DailyTaskDTO,
@@ -27,6 +40,7 @@ import {
 } from './types';
 
 const DISMISSED_DEADLINES_KEY = 'cutflow_dismissed_deadline_reminders';
+const ONBOARDING_KEY = 'cutflow_onboarding_done_v1';
 
 function readDismissedDeadlines(): Set<string> {
   try {
@@ -46,7 +60,7 @@ function CutFlowRoutes() {
   const location = useLocation();
   const navigate = useNavigate();
   const { notify } = useToast();
-  const { t } = useLanguage();
+  const { lang, t } = useLanguage();
 
   const [projects, setProjects] = useState<ProjectDTO[]>([]);
   const [tasks, setTasks] = useState<DailyTaskDTO[]>([]);
@@ -55,18 +69,51 @@ function CutFlowRoutes() {
   );
   const [health, setHealth] = useState<AppHealthStatus | null>(null);
   const [loading, setLoading] = useState(true);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [tokenInput, setTokenInput] = useState('');
   const [magicOpen, setMagicOpen] = useState(false);
   const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [editingProject, setEditingProject] = useState<ProjectDTO | null>(null);
   const [workspaceRefreshKey, setWorkspaceRefreshKey] = useState(0);
+  const [onboardingOpen, setOnboardingOpen] = useState(() => {
+    try {
+      return !window.localStorage.getItem(ONBOARDING_KEY);
+    } catch {
+      return false;
+    }
+  });
   const sessionToastShownRef = useRef(false);
+  const pathnameRef = useRef(location.pathname);
+
+  useEffect(() => {
+    pathnameRef.current = location.pathname;
+  }, [location.pathname]);
+
+  useEffect(() => {
+    return initNativeNotifications((route) => navigate(route));
+  }, [navigate]);
+
+  useEffect(() => {
+    return registerHardwareBackHandler(() => {
+      if (pathnameRef.current !== '/') {
+        navigate(-1);
+        return true;
+      }
+      return false;
+    });
+  }, [navigate]);
 
   const fetchProjects = useCallback(async () => {
     try {
       const list = await api.listProjects();
       setProjects(list);
+      setAuthRequired(false);
     } catch (err) {
-      notify((err as Error).message, 'error');
+      if (err instanceof UnauthorizedError) {
+        setAuthRequired(true);
+      } else {
+        notify((err as Error).message, 'error');
+      }
     } finally {
       setLoading(false);
     }
@@ -119,9 +166,11 @@ function CutFlowRoutes() {
     priority: TaskPriority;
     reminderDaysBefore: number | null;
     projectId: string | null;
+    subtasks?: DailyTaskDTO['subtasks'];
   }) => {
     const created = await api.createTask(payload);
     setTasks((prev) => [...prev, created]);
+    void syncTaskNotification(created);
     return created;
   };
 
@@ -136,16 +185,19 @@ function CutFlowRoutes() {
       reminderDaysBefore: number | null;
       reminderDismissed: boolean;
       projectId: string | null;
+      subtasks: DailyTaskDTO['subtasks'];
     }>
   ) => {
     const updated = await api.updateTask(id, payload);
     setTasks((prev) => prev.map((task) => (task.id === id ? updated : task)));
+    void syncTaskNotification(updated);
     return updated;
   };
 
   const handleDeleteTask = async (id: string) => {
     await api.deleteTask(id);
     setTasks((prev) => prev.filter((task) => task.id !== id));
+    void cancelTaskNotification(id);
   };
 
   const handleCompleteTaskReminder = async (taskId: string) => {
@@ -179,26 +231,35 @@ function CutFlowRoutes() {
     });
   };
 
-  const handleStatusChange = async (projectId: string, newStatus: ProjectStatus) => {
-    const previous = projects;
-    setProjects((prev) =>
-      prev.map((p) => (p.id === projectId ? { ...p, status: newStatus } : p))
-    );
-    try {
-      const updated = await api.updateProject(projectId, { status: newStatus });
-      setProjects((prev) => prev.map((p) => (p.id === projectId ? updated : p)));
-      notify(t.toasts.statusSaved);
-    } catch (err) {
-      setProjects(previous);
-      notify((err as Error).message, 'error');
-    }
-  };
-
   const handleDeleteProject = async (project: ProjectDTO) => {
     try {
       await api.deleteProject(project.id);
       setProjects((prev) => prev.filter((p) => p.id !== project.id));
-      notify(t.toasts.deletedProject(project.title));
+      void cancelProjectNotification(project.id);
+      notify(t.toasts.deletedProject(project.title), 'info', {
+        label: lang === 'fa' ? 'بازگردانی' : 'Undo',
+        onClick: async () => {
+          try {
+            const restored = await api.createProject({
+              title: project.title,
+              clientName: project.clientName,
+              clientContact: project.clientContact,
+              status: project.status,
+              priority: project.priority,
+              deadline: project.deadline ? formatDateInputValue(project.deadline) : '',
+              videoType: project.videoType,
+              aspectRatio: project.aspectRatio,
+              rawFootageLink: project.rawFootageLink,
+              briefSummary: project.briefSummary,
+              revisionNotes: project.revisionNotes,
+            });
+            setProjects((prev) => [restored, ...prev]);
+            void syncProjectNotification(restored);
+          } catch (err) {
+            notify((err as Error).message, 'error');
+          }
+        },
+      });
     } catch (err) {
       notify((err as Error).message, 'error');
     }
@@ -220,11 +281,13 @@ function CutFlowRoutes() {
     if (editingProject) {
       const updated = await api.updateProject(editingProject.id, values);
       setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      void syncProjectNotification(updated);
       setWorkspaceRefreshKey((k) => k + 1);
       notify(t.toasts.updatedProject(updated.title));
     } else {
       const created = await api.createProject(values);
       setProjects((prev) => [created, ...prev]);
+      void syncProjectNotification(created);
       notify(t.toasts.createdProject(created.title));
     }
     setEditingProject(null);
@@ -232,20 +295,78 @@ function CutFlowRoutes() {
 
   const handleMagicProjectCreated = (created: ProjectDTO) => {
     setProjects((prev) => [created, ...prev]);
+    void syncProjectNotification(created);
     notify(t.toasts.magicAdded(created.title));
     if (location.pathname !== '/') {
       navigate(`/projects/${created.id}`);
     }
   };
 
-  // Standalone public client intake route (no internal editor chrome)
-  if (location.pathname === '/intake') {
+  // Public read-only client tracking portal
+  if (location.pathname.startsWith('/track/')) {
+    return (
+      <Routes>
+        <Route path="/track/:trackingCode" element={<PublicTrackPage />} />
+      </Routes>
+    );
+  }
+
+  // Standalone public client intake route (hidden in native mobile builds)
+  if (location.pathname === '/intake' && !isNativeApp()) {
     return (
       <PublicIntakePage
         onOrderCreated={(project) => {
-          setProjects((prev) => [project, ...prev]);
+          if (project) {
+            setProjects((prev) => [project, ...prev]);
+            void syncProjectNotification(project);
+          } else {
+            void fetchProjects();
+          }
         }}
       />
+    );
+  }
+
+  if (authRequired) {
+    return (
+      <div className="min-h-screen cf-app-bg flex items-center justify-center p-4">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!tokenInput.trim()) return;
+            setServerToken(tokenInput.trim(), true);
+            setLoading(true);
+            void fetchProjects();
+            void fetchTasks();
+          }}
+          className="w-full max-w-sm rounded-3xl cf-glass p-6 space-y-4 shadow-2xl"
+        >
+          <div className="space-y-1">
+            <h1 className="font-display text-[20px] font-bold text-[#F4F5F8]">
+              CutFlow AI
+            </h1>
+            <p className="text-[13px] text-[#8E95AD]">
+              {lang === 'fa'
+                ? 'برای اتصال به سرور محلی، توکن دسترسی (CUTFLOW_API_TOKEN) را وارد کنید.'
+                : 'Enter your server access token (CUTFLOW_API_TOKEN) to unlock your workspace.'}
+            </p>
+          </div>
+          <input
+            type="password"
+            value={tokenInput}
+            onChange={(e) => setTokenInput(e.target.value)}
+            placeholder="CUTFLOW_API_TOKEN"
+            required
+            className="w-full rounded-xl border border-[var(--cf-border)] bg-[var(--cf-surface-high)] px-3.5 py-2.5 text-[13px] text-[#F4F5F8] focus:outline-none"
+          />
+          <button
+            type="submit"
+            className="w-full rounded-full bg-[#6366F1] hover:bg-[#4F46E5] py-2.5 text-[13px] font-semibold text-white cursor-pointer"
+          >
+            {lang === 'fa' ? 'ورود به فضای کاری' : 'Unlock Workspace'}
+          </button>
+        </form>
+      </div>
     );
   }
 
@@ -300,6 +421,7 @@ function CutFlowRoutes() {
           setEditingProject(null);
           setProjectModalOpen(true);
         }}
+        onReplayOnboarding={() => setOnboardingOpen(true)}
       >
         <Routes>
           <Route
@@ -310,6 +432,14 @@ function CutFlowRoutes() {
                 tasks={tasks}
                 loading={loading}
                 onUpdateTask={handleUpdateTask}
+                onLoadSample={async () => {
+                  const { project, task } = await api.loadSampleProject(lang);
+                  setProjects((prev) => [project, ...prev]);
+                  setTasks((prev) => [...prev, task]);
+                  void syncProjectNotification(project);
+                  void syncTaskNotification(task);
+                  notify(lang === 'fa' ? 'پروژه نمونه اضافه شد.' : 'Sample project added.');
+                }}
               />
             }
           />
@@ -331,9 +461,11 @@ function CutFlowRoutes() {
             element={
               <NewProjectPage
                 projects={projects}
+                onOpenMagicIntake={() => setMagicOpen(true)}
                 onCreateProject={async (values) => {
                   const created = await api.createProject(values);
                   setProjects((prev) => [created, ...prev]);
+                  void syncProjectNotification(created);
                   notify(t.toasts.createdProject(created.title));
                   return created;
                 }}
@@ -348,6 +480,7 @@ function CutFlowRoutes() {
                 onCreateProject={async (values) => {
                   const created = await api.createProject(values);
                   setProjects((prev) => [created, ...prev]);
+                  void syncProjectNotification(created);
                   return created;
                 }}
               />
@@ -359,6 +492,7 @@ function CutFlowRoutes() {
               <ProjectWorkspacePage
                 refreshKey={workspaceRefreshKey}
                 onProjectMutated={fetchProjects}
+                onDeleteProject={handleDeleteProject}
                 onOpenEditModal={(project) => {
                   setEditingProject(project);
                   setProjectModalOpen(true);
@@ -385,20 +519,34 @@ function CutFlowRoutes() {
         }}
         onSubmit={handleSaveProjectForm}
       />
+
+      <OnboardingModal
+        open={onboardingOpen}
+        onComplete={() => {
+          setOnboardingOpen(false);
+          try {
+            window.localStorage.setItem(ONBOARDING_KEY, '1');
+          } catch {
+            // ignore storage errors
+          }
+        }}
+      />
     </>
   );
 }
 
 export default function App() {
   return (
-    <BrowserRouter>
-      <ThemeProvider>
-        <LanguageProvider>
-          <ToastProvider>
-            <CutFlowRoutes />
-          </ToastProvider>
-        </LanguageProvider>
-      </ThemeProvider>
-    </BrowserRouter>
+    <ErrorBoundary>
+      <BrowserRouter>
+        <ThemeProvider>
+          <LanguageProvider>
+            <ToastProvider>
+              <CutFlowRoutes />
+            </ToastProvider>
+          </LanguageProvider>
+        </ThemeProvider>
+      </BrowserRouter>
+    </ErrorBoundary>
   );
 }

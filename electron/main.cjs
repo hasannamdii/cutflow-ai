@@ -1,4 +1,5 @@
 const { app, BrowserWindow, shell } = require('electron');
+const crypto = require('node:crypto');
 const path = require('node:path');
 const fs = require('node:fs');
 const net = require('node:net');
@@ -15,44 +16,27 @@ function findFreePort(startPort = 3456) {
   });
 }
 
-function loadEnvLocal(appRoot) {
-  const envPath = path.join(appRoot, '.env.local');
-  if (!fs.existsSync(envPath)) return;
-  const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const eq = trimmed.indexOf('=');
-    if (eq <= 0) continue;
-    const key = trimmed.slice(0, eq).trim();
-    const val = trimmed.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
-    if (!process.env[key]) {
-      process.env[key] = val;
-    }
-  }
-}
-
 async function createWindow() {
-  const appRoot = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '..');
-  loadEnvLocal(appRoot);
-
   const userDataDb = path.join(app.getPath('userData'), 'cutflow.db');
-  const bundledDb = path.join(appRoot, 'prisma', 'dev.db');
-  if (!fs.existsSync(userDataDb) && fs.existsSync(bundledDb)) {
-    fs.copyFileSync(bundledDb, userDataDb);
-  }
+  const sessionToken = crypto.randomBytes(24).toString('hex');
 
   const port = await findFreePort(3456);
   process.env.NODE_ENV = 'production';
+  process.env.HOST = '127.0.0.1';
   process.env.PORT = String(port);
+  process.env.CUTFLOW_API_TOKEN = sessionToken;
   process.env.DATABASE_URL = `file:${userDataDb}`;
 
-  // Start bundled Express + Prisma server inside Electron main process
+  process.env.ELECTRON_NO_AUTOSTART = '1';
+  // Start bundled Express + Prisma server inside Electron main process and wait until listening
   const serverEntry = app.isPackaged
     ? path.join(process.resourcesPath, 'dist-server', 'server.mjs')
     : path.resolve(__dirname, '..', 'dist-server', 'server.mjs');
   const { pathToFileURL } = require('node:url');
-  await import(pathToFileURL(serverEntry).href);
+  const serverMod = await import(pathToFileURL(serverEntry).href);
+  if (typeof serverMod.startServer === 'function') {
+    await serverMod.startServer();
+  }
 
   const win = new BrowserWindow({
     width: 1360,
@@ -75,7 +59,7 @@ async function createWindow() {
     return { action: 'deny' };
   });
 
-  await win.loadURL(`http://127.0.0.1:${port}`);
+  await win.loadURL(`http://127.0.0.1:${port}/#auth=${sessionToken}`);
 }
 
 app.whenReady().then(createWindow);

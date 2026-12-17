@@ -1,11 +1,13 @@
-import dotenv from 'dotenv';
-import express, { type Request, type Response } from 'express';
+﻿import dotenv from 'dotenv';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import {
   analyzeWorkloadSchedule,
+  fetchProviderModels,
   formatGeminiError,
   formatPublicIntakeBrief,
   GEMINI_MODEL,
@@ -46,6 +48,30 @@ const optionalUrlSchema = z
     message: 'URL must start with http:// or https://',
   });
 
+const optionalLinkOrPathSchema = z
+  .string()
+  .trim()
+  .max(1000)
+  .refine(
+    (val) => {
+      if (!val) return true;
+      if (/^(javascript|data|vbscript):/i.test(val)) return false;
+      return true;
+    },
+    { message: 'Invalid footage link or path' }
+  );
+
+const aiConfigSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    provider: z.enum(['gemini', 'openai', 'openrouter', 'groq', 'custom']).optional(),
+    apiKey: z.string().max(300).optional(),
+    baseUrl: optionalUrlSchema.optional(),
+    model: z.string().max(160).optional(),
+    temperature: z.number().min(0).max(1.5).optional(),
+  })
+  .optional();
+
 const requiredUrlSchema = z
   .string()
   .trim()
@@ -63,7 +89,7 @@ const createProjectSchema = z.object({
   deadline: z.string().trim().min(1, 'Deadline is required'),
   videoType: videoTypeEnum.optional().default('REELS'),
   aspectRatio: aspectRatioEnum.optional().default('9:16'),
-  rawFootageLink: optionalUrlSchema.optional().default(''),
+  rawFootageLink: optionalLinkOrPathSchema.optional().default(''),
   briefSummary: z.string().max(4000).optional().default(''),
   revisionNotes: z.string().max(4000).optional().default(''),
   extraFootageLinks: z
@@ -85,7 +111,7 @@ const updateProjectSchema = z.object({
   deadline: z.string().trim().min(1).optional(),
   videoType: videoTypeEnum.optional(),
   aspectRatio: aspectRatioEnum.optional(),
-  rawFootageLink: optionalUrlSchema.optional(),
+  rawFootageLink: optionalLinkOrPathSchema.optional(),
   briefSummary: z.string().max(6000).optional(),
   revisionNotes: z.string().max(6000).optional(),
 });
@@ -108,6 +134,12 @@ const dateKeySchema = z
   .trim()
   .regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format');
 
+const subtaskSchema = z.object({
+  id: z.string().trim().min(1).max(60),
+  text: z.string().trim().min(1).max(300),
+  done: z.boolean(),
+});
+
 const createDailyTaskSchema = z.object({
   dateKey: dateKeySchema,
   title: z.string().trim().min(1, 'Task title is required').max(200),
@@ -115,6 +147,7 @@ const createDailyTaskSchema = z.object({
   priority: z.enum(['LOW', 'MEDIUM', 'HIGH']).optional().default('MEDIUM'),
   reminderDaysBefore: z.number().int().min(0).max(14).nullable().optional().default(1),
   projectId: z.string().trim().nullable().optional().default(null),
+  subtasks: z.array(subtaskSchema).max(50).optional().default([]),
 });
 
 const updateDailyTaskSchema = z.object({
@@ -126,11 +159,24 @@ const updateDailyTaskSchema = z.object({
   reminderDaysBefore: z.number().int().min(0).max(14).nullable().optional(),
   reminderDismissed: z.boolean().optional(),
   projectId: z.string().trim().nullable().optional(),
+  subtasks: z.array(subtaskSchema).max(50).optional(),
 });
 
+function localDateKey(d = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 function parseDeadlineDate(raw: string): Date {
-  const normalized = /^\d{4}-\d{2}-\d{2}$/.test(raw.trim()) ? `${raw.trim()}T17:00:00` : raw.trim();
-  const parsed = new Date(normalized);
+  const trimmed = raw.trim();
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (isoMatch) {
+    // Store at local noon so timezone offsets never shift the calendar date
+    return new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]), 12, 0, 0, 0);
+  }
+  const parsed = new Date(trimmed);
   if (Number.isNaN(parsed.getTime())) {
     throw new Error('Invalid deadline date');
   }
@@ -150,21 +196,100 @@ function getSubParamId(req: Request, key: string): string {
 async function createApp() {
   await ensureSeedData();
 
+  const apiToken = (process.env.CUTFLOW_API_TOKEN ?? '').trim() || crypto.randomBytes(24).toString('hex');
+  const tokenGenerated = !(process.env.CUTFLOW_API_TOKEN ?? '').trim();
+
   const app = express();
+  app.disable('x-powered-by');
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    const origin = req.headers.origin;
+    if (
+      origin &&
+      (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin) ||
+        origin === 'capacitor://localhost' ||
+        origin === 'https://localhost')
+    ) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
   app.use(express.json({ limit: '1mb' }));
 
-  // Health & AI mode check
+  function safeTokenMatch(provided: string, expected: string): boolean {
+    const a = Buffer.from(provided, 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  }
+
+  function requireAuth(req: Request, res: Response, next: NextFunction) {
+    if (
+      req.path === '/health' ||
+      (req.path === '/intake' && req.method === 'POST') ||
+      (req.path.startsWith('/track/') && req.method === 'GET')
+    ) {
+      next();
+      return;
+    }
+    const authHeader = String(req.headers.authorization ?? '');
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const headerToken = String(req.headers['x-api-token'] ?? '').trim();
+    const candidate = bearer || headerToken;
+    if (!candidate || !safeTokenMatch(candidate, apiToken)) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    next();
+  }
+
+  function createRateLimiter(windowMs: number, maxRequests: number) {
+    const hits = new Map<string, { count: number; resetAt: number }>();
+    return (req: Request, res: Response, next: NextFunction) => {
+      const ip = req.ip || req.socket.remoteAddress || 'unknown';
+      const now = Date.now();
+      if (hits.size > 500) {
+        for (const [k, v] of hits.entries()) {
+          if (now > v.resetAt) hits.delete(k);
+        }
+      }
+      const entry = hits.get(ip);
+      if (!entry || now > entry.resetAt) {
+        hits.set(ip, { count: 1, resetAt: now + windowMs });
+        next();
+        return;
+      }
+      if (entry.count >= maxRequests) {
+        res.status(429).json({ error: 'Too many requests. Please try again later.' });
+        return;
+      }
+      entry.count += 1;
+      next();
+    };
+  }
+
+  app.use('/api', requireAuth);
+  app.use('/api/intake', createRateLimiter(60_000, 10));
+  app.use('/api/ai', createRateLimiter(60_000, 20));
+
+  // Health & AI mode check (minimal public status)
   app.get('/api/health', async (_req: Request, res: Response) => {
     try {
-      const projectCount = await prisma.project.count();
       res.json({
         ok: true,
         aiMode: hasLiveGeminiKey() ? 'LIVE' : 'DEMO',
-        model: GEMINI_MODEL,
-        projectCount,
       });
     } catch (error) {
-      res.status(500).json({ ok: false, error: (error as Error).message });
+      console.error('[CutFlow] Health check error:', error);
+      res.status(500).json({ ok: false, error: 'Internal server error' });
     }
   });
 
@@ -181,7 +306,8 @@ async function createApp() {
       });
       res.json({ projects: projects.map(serializeProject) });
     } catch (error) {
-      res.status(500).json({ error: (error as Error).message });
+      console.error('[CutFlow] Server error:', error);
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
@@ -203,7 +329,45 @@ async function createApp() {
       }
       res.json({ project: serializeProject(project) });
     } catch (error) {
-      res.status(500).json({ error: (error as Error).message });
+      console.error('[CutFlow] Server error:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // Public read-only client status tracker (exposes zero internal notes or contacts)
+  app.get('/api/track/:trackingCode', async (req: Request, res: Response) => {
+    try {
+      const code = String(req.params.trackingCode ?? '').trim();
+      if (!code || code.length > 40) {
+        res.status(400).json({ error: 'Invalid tracking code' });
+        return;
+      }
+      const proj = await prisma.project.findFirst({
+        where: { trackingCode: code },
+        select: {
+          trackingCode: true,
+          title: true,
+          status: true,
+          deadline: true,
+          videoType: true,
+        },
+      });
+      if (!proj) {
+        res.status(404).json({ error: 'Tracking code not found' });
+        return;
+      }
+      res.json({
+        project: {
+          trackingCode: proj.trackingCode,
+          title: proj.title,
+          status: proj.status,
+          deadline: proj.deadline.toISOString(),
+          videoType: proj.videoType,
+        },
+      });
+    } catch (error) {
+      console.error('[CutFlow] Track error:', error);
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
@@ -260,7 +424,8 @@ async function createApp() {
 
       res.status(201).json({ project: serializeProject(created) });
     } catch (error) {
-      res.status(400).json({ error: (error as Error).message });
+      console.error('[CutFlow] Request error:', error);
+      res.status(400).json({ error: 'Invalid request' });
     }
   });
 
@@ -300,7 +465,8 @@ async function createApp() {
 
       res.json({ project: serializeProject(updated) });
     } catch (error) {
-      res.status(400).json({ error: (error as Error).message });
+      console.error('[CutFlow] Request error:', error);
+      res.status(400).json({ error: 'Invalid request' });
     }
   });
 
@@ -316,7 +482,8 @@ async function createApp() {
       await prisma.project.delete({ where: { id } });
       res.json({ ok: true, id });
     } catch (error) {
-      res.status(500).json({ error: (error as Error).message });
+      console.error('[CutFlow] Server error:', error);
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
@@ -326,7 +493,14 @@ async function createApp() {
       const projectId = getParamId(req);
       const schema = z.object({
         label: z.string().trim().min(1, 'Label is required').max(120),
-        url: requiredUrlSchema,
+        url: z
+          .string()
+          .trim()
+          .min(1, 'Footage link or path is required')
+          .max(1000)
+          .refine((val) => !/^(javascript|data|vbscript):/i.test(val), {
+            message: 'Invalid footage link or path',
+          }),
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
@@ -350,7 +524,8 @@ async function createApp() {
         footageLink: { ...item, createdAt: item.createdAt.toISOString() },
       });
     } catch (error) {
-      res.status(400).json({ error: (error as Error).message });
+      console.error('[CutFlow] Request error:', error);
+      res.status(400).json({ error: 'Invalid request' });
     }
   });
 
@@ -361,7 +536,8 @@ async function createApp() {
       await prisma.footageLink.deleteMany({ where: { id: footageId, projectId } });
       res.json({ ok: true, id: footageId });
     } catch (error) {
-      res.status(400).json({ error: (error as Error).message });
+      console.error('[CutFlow] Request error:', error);
+      res.status(400).json({ error: 'Invalid request' });
     }
   });
 
@@ -397,7 +573,8 @@ async function createApp() {
         reference: { ...item, createdAt: item.createdAt.toISOString() },
       });
     } catch (error) {
-      res.status(400).json({ error: (error as Error).message });
+      console.error('[CutFlow] Request error:', error);
+      res.status(400).json({ error: 'Invalid request' });
     }
   });
 
@@ -408,7 +585,8 @@ async function createApp() {
       await prisma.referenceItem.deleteMany({ where: { id: refId, projectId } });
       res.json({ ok: true, id: refId });
     } catch (error) {
-      res.status(400).json({ error: (error as Error).message });
+      console.error('[CutFlow] Request error:', error);
+      res.status(400).json({ error: 'Invalid request' });
     }
   });
 
@@ -461,7 +639,8 @@ async function createApp() {
         revision: { ...item, createdAt: item.createdAt.toISOString() },
       });
     } catch (error) {
-      res.status(400).json({ error: (error as Error).message });
+      console.error('[CutFlow] Request error:', error);
+      res.status(400).json({ error: 'Invalid request' });
     }
   });
 
@@ -496,7 +675,8 @@ async function createApp() {
         revision: { ...updated, createdAt: updated.createdAt.toISOString() },
       });
     } catch (error) {
-      res.status(400).json({ error: (error as Error).message });
+      console.error('[CutFlow] Request error:', error);
+      res.status(400).json({ error: 'Invalid request' });
     }
   });
 
@@ -507,7 +687,8 @@ async function createApp() {
       await prisma.revisionItem.deleteMany({ where: { id: revId, projectId } });
       res.json({ ok: true, id: revId });
     } catch (error) {
-      res.status(400).json({ error: (error as Error).message });
+      console.error('[CutFlow] Request error:', error);
+      res.status(400).json({ error: 'Invalid request' });
     }
   });
 
@@ -589,11 +770,10 @@ async function createApp() {
 
       res.status(201).json({
         trackingCode: created.trackingCode,
-        project: serializeProject(created),
-        isDemo: formatted.isDemo,
       });
     } catch (error) {
-      res.status(400).json({ error: (error as Error).message });
+      console.error('[CutFlow] Public intake error:', error);
+      res.status(400).json({ error: 'Unable to submit intake request' });
     }
   });
 
@@ -608,7 +788,8 @@ async function createApp() {
       });
       res.json({ tasks: tasks.map(serializeDailyTask) });
     } catch (error) {
-      res.status(500).json({ error: (error as Error).message });
+      console.error('[CutFlow] Server error:', error);
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
@@ -631,12 +812,14 @@ async function createApp() {
           reminderDaysBefore: data.reminderDaysBefore,
           reminderDismissed: false,
           projectId,
+          subtasksJson: JSON.stringify(data.subtasks ?? []),
         },
         include: { project: { select: { title: true } } },
       });
       res.status(201).json({ task: serializeDailyTask(created) });
     } catch (error) {
-      res.status(400).json({ error: (error as Error).message });
+      console.error('[CutFlow] Request error:', error);
+      res.status(400).json({ error: 'Invalid request' });
     }
   });
 
@@ -656,6 +839,10 @@ async function createApp() {
       }
 
       const updateData: Record<string, unknown> = { ...parsed.data };
+      if (parsed.data.subtasks !== undefined) {
+        updateData.subtasksJson = JSON.stringify(parsed.data.subtasks);
+        delete updateData.subtasks;
+      }
       if (parsed.data.projectId !== undefined) {
         updateData.projectId =
           parsed.data.projectId && parsed.data.projectId.length > 0 ? parsed.data.projectId : null;
@@ -674,7 +861,8 @@ async function createApp() {
       });
       res.json({ task: serializeDailyTask(updated) });
     } catch (error) {
-      res.status(400).json({ error: (error as Error).message });
+      console.error('[CutFlow] Request error:', error);
+      res.status(400).json({ error: 'Invalid request' });
     }
   });
 
@@ -684,7 +872,8 @@ async function createApp() {
       await prisma.dailyTask.deleteMany({ where: { id } });
       res.json({ ok: true, id });
     } catch (error) {
-      res.status(500).json({ error: (error as Error).message });
+      console.error('[CutFlow] Server error:', error);
+      res.status(500).json({ error: 'Internal server error' });
     }
   });
 
@@ -695,6 +884,7 @@ async function createApp() {
         message: z.string().trim().min(10, 'Paste at least a short client message to parse').max(8000),
         todayIso: z.string().trim().optional(),
         lang: z.enum(['en', 'fa']).optional().default('en'),
+        aiConfig: aiConfigSchema,
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
@@ -705,9 +895,14 @@ async function createApp() {
       const todayIso =
         parsed.data.todayIso && /^\d{4}-\d{2}-\d{2}$/.test(parsed.data.todayIso)
           ? parsed.data.todayIso
-          : new Date().toISOString().slice(0, 10);
+          : localDateKey(new Date());
 
-      const extracted = await parseMagicIntake(parsed.data.message, todayIso, parsed.data.lang);
+      const extracted = await parseMagicIntake(
+        parsed.data.message,
+        todayIso,
+        parsed.data.lang,
+        parsed.data.aiConfig
+      );
       res.json({ extracted });
     } catch (error) {
       console.error('[CutFlow AI] Magic Intake Error:', error);
@@ -731,7 +926,7 @@ async function createApp() {
       const todayIso =
         parsed.success && parsed.data.todayIso && /^\d{4}-\d{2}-\d{2}$/.test(parsed.data.todayIso)
           ? parsed.data.todayIso
-          : new Date().toISOString().slice(0, 10);
+          : localDateKey(new Date());
 
       const rawProjects = await prisma.project.findMany({
         orderBy: { deadline: 'asc' },
@@ -760,13 +955,36 @@ async function createApp() {
     }
   });
 
+  // AI Models List / Connection Test
+  app.post('/api/ai/models', async (req: Request, res: Response) => {
+    try {
+      const parsed = aiConfigSchema.safeParse(req.body?.aiConfig);
+      const models = await fetchProviderModels(parsed.success ? parsed.data : undefined);
+      res.json({ models });
+    } catch (error) {
+      console.error('[CutFlow] Request error:', error);
+      res.status(400).json({ error: 'Invalid request' });
+    }
+  });
+
   // AI Agent Command Hub
   app.post('/api/ai/agent', async (req: Request, res: Response) => {
     try {
       const schema = z.object({
         message: z.string().trim().min(2, 'Enter a command for the AI Agent').max(4000),
+        history: z
+          .array(
+            z.object({
+              role: z.enum(['user', 'assistant']),
+              text: z.string().max(1500),
+            })
+          )
+          .max(10)
+          .optional()
+          .default([]),
         todayIso: z.string().trim().optional(),
         lang: z.enum(['en', 'fa']).optional().default('en'),
+        aiConfig: aiConfigSchema,
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
@@ -777,7 +995,7 @@ async function createApp() {
       const todayIso =
         parsed.data.todayIso && /^\d{4}-\d{2}-\d{2}$/.test(parsed.data.todayIso)
           ? parsed.data.todayIso
-          : new Date().toISOString().slice(0, 10);
+          : localDateKey(new Date());
 
       const rawProjects = await prisma.project.findMany({
         orderBy: { deadline: 'asc' },
@@ -786,9 +1004,11 @@ async function createApp() {
 
       const result = await runAgentCommand({
         message: parsed.data.message,
+        history: parsed.data.history,
         todayIso,
         lang: parsed.data.lang,
         projects: rawProjects.map(serializeProject),
+        aiConfig: parsed.data.aiConfig,
       });
 
       res.json(result);
@@ -798,6 +1018,11 @@ async function createApp() {
         error: formatGeminiError(error, 'AI Agent'),
       });
     }
+  });
+
+  // Return JSON 404 for unknown /api/* routes before SPA fallback
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'Not found' });
   });
 
   // Mount Vite dev middleware in development or serve built dist/ in production
@@ -820,18 +1045,30 @@ async function createApp() {
     });
   }
 
-  return app;
+  return { app, apiToken, tokenGenerated };
 }
 
 const PORT = Number(process.env.PORT ?? 3000);
+const HOST = (process.env.HOST ?? '127.0.0.1').trim();
 
-createApp()
-  .then((app) => {
-    app.listen(PORT, '0.0.0.0', () => {
-      console.log(`CutFlow AI server running on http://0.0.0.0:${PORT} (AI mode: ${hasLiveGeminiKey() ? 'LIVE' : 'DEMO'})`);
+export async function startServer(): Promise<void> {
+  const { app, apiToken, tokenGenerated } = await createApp();
+  await new Promise<void>((resolve) => {
+    app.listen(PORT, HOST, () => {
+      console.log(
+        `CutFlow AI server running on http://${HOST}:${PORT} (AI mode: ${hasLiveGeminiKey() ? 'LIVE' : 'DEMO'})`
+      );
+      if (tokenGenerated) {
+        console.log(`CutFlow API Token (set CUTFLOW_API_TOKEN to customize): ${apiToken}`);
+      }
+      resolve();
     });
-  })
-  .catch((err) => {
+  });
+}
+
+if (process.env.ELECTRON_NO_AUTOSTART !== '1') {
+  startServer().catch((err) => {
     console.error('Failed to start CutFlow AI server:', err);
     process.exit(1);
   });
+}

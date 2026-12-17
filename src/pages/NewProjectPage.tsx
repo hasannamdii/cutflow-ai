@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ExternalLink, FolderKanban } from 'lucide-react';
+import { ExternalLink, FolderKanban, Sparkles } from 'lucide-react';
+import { LocalizedDateInput } from '../components/LocalizedDateInput';
+import { useToast } from '../components/ToastProvider';
 import { useLanguage } from '../lib/i18n';
 import { formatLocalizedShortDate } from '../lib/jalali';
 import {
@@ -11,10 +13,10 @@ import {
   type ProjectPriority,
   type VideoType,
 } from '../types';
-import { useToast } from '../components/ToastProvider';
 
 interface NewProjectPageProps {
   projects: ProjectDTO[];
+  onOpenMagicIntake?: () => void;
   onCreateProject: (values: {
     title: string;
     clientName: string;
@@ -33,7 +35,11 @@ interface NewProjectPageProps {
 const ASPECT_OPTIONS: AspectRatio[] = ['9:16', '16:9', '1:1'];
 const VIDEO_TYPE_OPTIONS: VideoType[] = ['REELS', 'YOUTUBE', 'AD', 'DOCUMENTARY'];
 
-export function NewProjectPage({ projects, onCreateProject }: NewProjectPageProps) {
+export function NewProjectPage({
+  projects,
+  onOpenMagicIntake,
+  onCreateProject,
+}: NewProjectPageProps) {
   const { lang, t } = useLanguage();
   const { notify } = useToast();
   const navigate = useNavigate();
@@ -96,23 +102,40 @@ export function NewProjectPage({ projects, onCreateProject }: NewProjectPageProp
   return (
     <div className="space-y-6">
       <form onSubmit={handleSubmit} className="space-y-5">
-        {/* PROJECT DETAILS (iOS Grouped Inset Form) */}
+        {onOpenMagicIntake && (
+          <button
+            type="button"
+            onClick={onOpenMagicIntake}
+            className="w-full rounded-2xl cf-glass px-4 py-3 flex items-center justify-between gap-2 text-start hover:opacity-90 transition-opacity cursor-pointer"
+          >
+            <div className="flex items-center gap-2.5">
+              <Sparkles className="h-4 w-4 text-[#818CF8]" />
+              <span className="text-[13px] font-semibold text-[#F4F5F8]">
+                {isFa ? 'ثبت سریع پروژه از متن بریف با هوش مصنوعی' : 'AI Magic Intake (Paste Client Brief)'}
+              </span>
+            </div>
+            <span className="rounded-full bg-[#6366F1]/15 px-2.5 py-0.5 text-[11px] font-semibold text-[#818CF8]">
+              {isFa ? 'جادویی' : 'Magic'}
+            </span>
+          </button>
+        )}
+        {/* PROJECT DETAILS */}
         <section className="space-y-1.5">
           <div className="flex items-center justify-between px-1">
-            <h2 className="text-[11.5px] font-semibold uppercase tracking-wide text-[#8E95AD]">
+            <h2 className="text-[12px] font-semibold uppercase tracking-wide text-[#8E95AD]">
               {isFa ? 'مشخصات پروژه' : 'PROJECT DETAILS'}
             </h2>
             <button
               type="button"
               onClick={handleReset}
-              className="text-[12px] font-semibold text-[#818CF8] cursor-pointer"
+              className="text-[12px] font-semibold text-[#818CF8] cursor-pointer min-h-[32px] px-2"
             >
               {isFa ? 'پاک کردن' : 'Reset'}
             </button>
           </div>
-          <div className="rounded-2xl cf-glass divide-y divide-[#23283B]/60 overflow-hidden">
+          <div className="rounded-2xl cf-glass divide-y divide-[var(--cf-border)] overflow-hidden">
             <label className="flex flex-col gap-0.5 px-4 py-3">
-              <span className="text-[11px] font-medium text-[#8E95AD]">
+              <span className="text-[11.5px] font-medium text-[#8E95AD]">
                 {isFa ? 'عنوان پروژه' : 'Title'}
               </span>
               <input
@@ -121,11 +144,11 @@ export function NewProjectPage({ projects, onCreateProject }: NewProjectPageProp
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder={isFa ? 'مثلاً ریلز معرفی محصول جدید' : 'Summer Tour Teaser — V2'}
-                className="bg-transparent border-0 p-0 text-[15px] text-[#F4F5F8] placeholder-[#646C85] focus:outline-none"
+                className="bg-transparent border-0 p-0 text-[15px] text-[#F4F5F8] placeholder-[#646C85] focus:outline-none min-h-[32px]"
               />
             </label>
             <label className="flex flex-col gap-0.5 px-4 py-3">
-              <span className="text-[11px] font-medium text-[#8E95AD]">
+              <span className="text-[11.5px] font-medium text-[#8E95AD]">
                 {isFa ? 'مشتری / برند' : 'Client / Artist'}
               </span>
               <input
@@ -133,12 +156,12 @@ export function NewProjectPage({ projects, onCreateProject }: NewProjectPageProp
                 required
                 value={clientName}
                 onChange={(e) => setClientName(e.target.value)}
-                placeholder={isFa ? 'نام مشتری یا برند' : 'Neon Pulse Records'}
-                className="bg-transparent border-0 p-0 text-[15px] text-[#F4F5F8] placeholder-[#646C85] focus:outline-none"
+                placeholder={isFa ? 'نام مشتری یا برند' : 'Studio Client'}
+                className="bg-transparent border-0 p-0 text-[15px] text-[#F4F5F8] placeholder-[#646C85] focus:outline-none min-h-[32px]"
               />
             </label>
             <label className="flex flex-col gap-0.5 px-4 py-3">
-              <span className="text-[11px] font-medium text-[#8E95AD]">
+              <span className="text-[11.5px] font-medium text-[#8E95AD]">
                 {isFa ? 'لینک یا مسیر فوتیج خام (اختیاری)' : 'Footage URL / Path (Optional)'}
               </span>
               <input
@@ -146,7 +169,7 @@ export function NewProjectPage({ projects, onCreateProject }: NewProjectPageProp
                 value={rawFootageLink}
                 onChange={(e) => setRawFootageLink(e.target.value)}
                 placeholder="https://drive.google.com/..."
-                className="bg-transparent border-0 p-0 font-mono text-[13px] text-[#F4F5F8] placeholder-[#646C85] focus:outline-none"
+                className="bg-transparent border-0 p-0 font-mono text-[13px] text-[#F4F5F8] placeholder-[#646C85] focus:outline-none min-h-[32px]"
               />
             </label>
           </div>
@@ -154,7 +177,7 @@ export function NewProjectPage({ projects, onCreateProject }: NewProjectPageProp
 
         {/* EXPORT SPECS */}
         <section className="space-y-1.5">
-          <h2 className="text-[11.5px] font-semibold uppercase tracking-wide text-[#8E95AD] px-1">
+          <h2 className="text-[12px] font-semibold uppercase tracking-wide text-[#8E95AD] px-1">
             {isFa ? 'فرمت و اولویت خروجی' : 'EXPORT SPECS'}
           </h2>
           <div className="rounded-2xl cf-glass p-4 space-y-3">
@@ -164,10 +187,10 @@ export function NewProjectPage({ projects, onCreateProject }: NewProjectPageProp
                   key={ar}
                   type="button"
                   onClick={() => setAspectRatio(ar)}
-                  className={`rounded-full px-3 py-1.5 font-mono text-[12px] font-medium transition-colors cursor-pointer ${
+                  className={`rounded-full px-3.5 min-h-[36px] font-mono text-[12px] font-medium transition-colors cursor-pointer ${
                     aspectRatio === ar
                       ? 'bg-[#6366F1] text-white'
-                      : 'bg-[#181C2B] text-[#8E95AD]'
+                      : 'bg-[var(--cf-surface-high)] text-[#8E95AD]'
                   }`}
                 >
                   {ar}
@@ -181,10 +204,10 @@ export function NewProjectPage({ projects, onCreateProject }: NewProjectPageProp
                   key={vt}
                   type="button"
                   onClick={() => setVideoType(vt)}
-                  className={`rounded-full px-3 py-1.5 text-[12px] font-semibold transition-colors cursor-pointer ${
+                  className={`rounded-full px-3.5 min-h-[36px] text-[12px] font-semibold transition-colors cursor-pointer ${
                     videoType === vt
                       ? 'bg-[#6366F1] text-white'
-                      : 'bg-[#181C2B] text-[#8E95AD]'
+                      : 'bg-[var(--cf-surface-high)] text-[#8E95AD]'
                   }`}
                 >
                   {t.videoType[vt]}
@@ -198,10 +221,10 @@ export function NewProjectPage({ projects, onCreateProject }: NewProjectPageProp
                   key={pr}
                   type="button"
                   onClick={() => setPriority(pr)}
-                  className={`rounded-full px-3 py-1.5 text-[12px] font-semibold transition-colors cursor-pointer ${
+                  className={`rounded-full px-3.5 min-h-[36px] text-[12px] font-semibold transition-colors cursor-pointer ${
                     priority === pr
                       ? 'bg-[#6366F1] text-white'
-                      : 'bg-[#181C2B] text-[#8E95AD]'
+                      : 'bg-[var(--cf-surface-high)] text-[#8E95AD]'
                   }`}
                 >
                   {t.priority[pr]}
@@ -213,24 +236,22 @@ export function NewProjectPage({ projects, onCreateProject }: NewProjectPageProp
 
         {/* DEADLINE & NOTES */}
         <section className="space-y-1.5">
-          <h2 className="text-[11.5px] font-semibold uppercase tracking-wide text-[#8E95AD] px-1">
+          <h2 className="text-[12px] font-semibold uppercase tracking-wide text-[#8E95AD] px-1">
             {isFa ? 'ددلاین و یادداشت تدوین' : 'DEADLINE & NOTES'}
           </h2>
-          <div className="rounded-2xl cf-glass divide-y divide-[#23283B]/60 overflow-hidden">
-            <label className="flex flex-col gap-0.5 px-4 py-3">
-              <span className="text-[11px] font-medium text-[#8E95AD]">
+          <div className="rounded-2xl cf-glass divide-y divide-[var(--cf-border)] overflow-hidden">
+            <div className="flex flex-col gap-1 px-4 py-3">
+              <span className="text-[11.5px] font-medium text-[#8E95AD]">
                 {isFa ? 'تاریخ ددلاین' : 'Hard Lock Date'}
               </span>
-              <input
-                type="date"
-                required
+              <LocalizedDateInput
                 value={deadline}
-                onChange={(e) => setDeadline(e.target.value)}
-                className="bg-transparent border-0 p-0 font-mono text-[14px] text-[#818CF8] focus:outline-none"
+                onChange={setDeadline}
+                ariaLabel={isFa ? 'تاریخ ددلاین' : 'Hard Lock Date'}
               />
-            </label>
+            </div>
             <label className="flex flex-col gap-0.5 px-4 py-3">
-              <span className="text-[11px] font-medium text-[#8E95AD]">
+              <span className="text-[11.5px] font-medium text-[#8E95AD]">
                 {isFa ? 'توضیحات و بریف تدوین' : 'Edit Notes & Brief'}
               </span>
               <textarea
@@ -251,7 +272,7 @@ export function NewProjectPage({ projects, onCreateProject }: NewProjectPageProp
         <button
           type="submit"
           disabled={submitting || !title.trim() || !clientName.trim()}
-          className="w-full rounded-2xl bg-[#6366F1] hover:bg-[#4F46E5] disabled:opacity-50 py-3.5 text-[14.5px] font-semibold text-white shadow-sm transition-colors cursor-pointer"
+          className="w-full rounded-2xl bg-[#6366F1] hover:bg-[#4F46E5] disabled:opacity-50 min-h-[48px] text-[14.5px] font-semibold text-white shadow-sm transition-colors cursor-pointer"
         >
           {submitting
             ? isFa
@@ -267,17 +288,17 @@ export function NewProjectPage({ projects, onCreateProject }: NewProjectPageProp
       {projects.length > 0 && (
         <section className="space-y-2 pt-2">
           <div className="flex items-center justify-between px-1">
-            <h2 className="text-[11.5px] font-semibold uppercase tracking-wide text-[#8E95AD] flex items-center gap-1.5">
+            <h2 className="text-[12px] font-semibold uppercase tracking-wide text-[#8E95AD] flex items-center gap-1.5">
               <FolderKanban className="h-3.5 w-3.5" />
               <span>{isFa ? 'پروژه‌های ثبت‌شده' : 'ALL PROJECTS'}</span>
             </h2>
           </div>
-          <div className="rounded-2xl cf-glass divide-y divide-[#23283B]/60 overflow-hidden">
+          <div className="rounded-2xl cf-glass divide-y divide-[var(--cf-border)] overflow-hidden">
             {projects.map((p) => (
               <Link
                 key={p.id}
                 to={`/projects/${p.id}`}
-                className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-[#181C2B]/40 transition-colors"
+                className="px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[var(--cf-surface-high)] transition-colors min-h-[56px]"
               >
                 <div className="min-w-0">
                   <p className="text-[14px] font-semibold text-[#F4F5F8] truncate">{p.title}</p>

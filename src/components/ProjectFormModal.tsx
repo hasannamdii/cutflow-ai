@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
+import { LocalizedDateInput } from './LocalizedDateInput';
 import { useLanguage } from '../lib/i18n';
 import {
   ASPECT_RATIOS,
   formatDateInputValue,
-  isSafeHttpUrl,
   PRIORITY_ORDER,
   STATUS_ORDER,
   VIDEO_TYPES,
@@ -109,7 +109,7 @@ export function ProjectFormModal({
       setError(t.projectModal.errRequired);
       return;
     }
-    if (rawFootageLink.trim() && !isSafeHttpUrl(rawFootageLink)) {
+    if (rawFootageLink.trim() && /^(javascript|data|vbscript):/i.test(rawFootageLink.trim())) {
       setError(t.projectModal.errUrl);
       return;
     }
@@ -256,13 +256,13 @@ export function ProjectFormModal({
               <label className="block text-[12.5px] font-medium text-[#C5CBDC] mb-1.5">
                 {t.projectModal.deadline}
               </label>
-              <input
-                type="date"
-                value={deadline}
-                onChange={(e) => setDeadline(e.target.value)}
-                required
-                className="w-full rounded-md border border-[#23283B] bg-[#121520] px-3 py-2 font-mono text-[13px] text-[#F4F5F8] focus:border-[#6366F1] focus:outline-none"
-              />
+              <div className="rounded-md border border-[#23283B] bg-[#121520] px-3 py-2">
+                <LocalizedDateInput
+                  value={deadline}
+                  onChange={setDeadline}
+                  ariaLabel={t.projectModal.deadline}
+                />
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -305,7 +305,7 @@ export function ProjectFormModal({
                 {t.projectModal.rawFootage}
               </label>
               <input
-                type="url"
+                type="text"
                 dir="ltr"
                 value={rawFootageLink}
                 onChange={(e) => setRawFootageLink(e.target.value)}

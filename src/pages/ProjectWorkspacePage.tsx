@@ -13,6 +13,7 @@ import {
   Save,
   Trash2,
 } from 'lucide-react';
+import { EditorToolkitCard } from '../components/EditorToolkitCard';
 import { api } from '../lib/api';
 import { useLanguage } from '../lib/i18n';
 import { formatLocalizedFullDate, formatLocalizedShortDate, toLocalizedDigits } from '../lib/jalali';
@@ -33,12 +34,14 @@ interface ProjectWorkspacePageProps {
   refreshKey?: number;
   onProjectMutated: () => Promise<void>;
   onOpenEditModal: (project: ProjectDTO) => void;
+  onDeleteProject?: (project: ProjectDTO) => Promise<void>;
 }
 
 export function ProjectWorkspacePage({
   refreshKey = 0,
   onProjectMutated,
   onOpenEditModal,
+  onDeleteProject,
 }: ProjectWorkspacePageProps) {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -71,6 +74,7 @@ export function ProjectWorkspacePage({
   const [newRevText, setNewRevText] = useState('');
   const [newRevCategory, setNewRevCategory] = useState<'CLIENT_NOTE' | 'INTERNAL'>('CLIENT_NOTE');
   const [addingRev, setAddingRev] = useState(false);
+  const [confirmDeleteProject, setConfirmDeleteProject] = useState(false);
 
   const loadProject = useCallback(async () => {
     if (!id) return;
@@ -143,9 +147,13 @@ export function ProjectWorkspacePage({
   const handleDeleteProject = async () => {
     if (!project) return;
     try {
-      await api.deleteProject(project.id);
-      await onProjectMutated();
-      notify(t.toasts.projectDeleted);
+      if (onDeleteProject) {
+        await onDeleteProject(project);
+      } else {
+        await api.deleteProject(project.id);
+        await onProjectMutated();
+        notify(t.toasts.projectDeleted);
+      }
       navigate('/');
     } catch (err) {
       notify((err as Error).message, 'error');
@@ -154,7 +162,8 @@ export function ProjectWorkspacePage({
 
   const handleAddFootage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!project || !footageLabel.trim() || !isSafeHttpUrl(footageUrl)) {
+    const cleaned = footageUrl.trim();
+    if (!project || !footageLabel.trim() || !cleaned || /^(javascript|data|vbscript):/i.test(cleaned)) {
       notify(t.projectModal.errUrl, 'error');
       return;
     }
@@ -410,14 +419,33 @@ export function ProjectWorkspacePage({
             {t.workspace.editDetails}
           </button>
 
-          <button
-            type="button"
-            onClick={() => void handleDeleteProject()}
-            title={t.dashboard.delete}
-            className="rounded-md border border-[#23283B] bg-[#121520] hover:bg-rose-500/15 hover:border-rose-500/40 hover:text-rose-300 p-2 text-[#8E95AD] transition-colors cursor-pointer"
-          >
-            <Trash2 className="h-4 w-4" />
-          </button>
+          {confirmDeleteProject ? (
+            <div className="inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handleDeleteProject()}
+                className="rounded-md bg-rose-500/20 border border-rose-500/40 px-3 py-2 text-[12.5px] font-semibold text-rose-300 cursor-pointer"
+              >
+                {lang === 'fa' ? 'تأیید حذف' : 'Confirm Delete'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteProject(false)}
+                className="rounded-md border border-[#23283B] bg-[#121520] px-2.5 py-2 text-[12.5px] text-[#8E95AD] cursor-pointer"
+              >
+                {lang === 'fa' ? 'لغو' : 'Cancel'}
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteProject(true)}
+              title={t.dashboard.delete}
+              className="rounded-md border border-[#23283B] bg-[#121520] hover:bg-rose-500/15 hover:border-rose-500/40 hover:text-rose-300 p-2 text-[#8E95AD] transition-colors cursor-pointer"
+            >
+              <Trash2 className="h-4 w-4" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -546,6 +574,15 @@ export function ProjectWorkspacePage({
               </dl>
             </div>
 
+            <EditorToolkitCard
+              key={project.id}
+              projectId={project.id}
+              projectTitle={project.title}
+              trackingCode={project.trackingCode}
+              revisionNotes={project.revisionNotes}
+              revisions={project.revisions}
+            />
+
             <div className="rounded-lg border border-[#23283B] bg-[#121520] p-5 space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="font-display text-[15px] font-semibold text-[#F4F5F8]">
@@ -572,7 +609,7 @@ export function ProjectWorkspacePage({
                             {f.label}
                           </span>
                         </div>
-                        {isSafeHttpUrl(f.url) && (
+                        {isSafeHttpUrl(f.url) ? (
                           <a
                             href={f.url}
                             target="_blank"
@@ -582,6 +619,18 @@ export function ProjectWorkspacePage({
                             <span className="truncate">{f.url}</span>
                             <ExternalLink className="h-3 w-3 shrink-0" />
                           </a>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(f.url);
+                              notify(lang === 'fa' ? 'مسیر فایل کپی شد.' : 'Path copied.');
+                            }}
+                            className="mt-0.5 inline-flex items-center gap-1 font-mono text-[11.5px] text-[#8E95AD] hover:text-[#F4F5F8] truncate max-w-full cursor-pointer"
+                            title={f.url}
+                          >
+                            <span className="truncate">{f.url}</span>
+                          </button>
                         )}
                       </div>
                       <button
@@ -607,7 +656,7 @@ export function ProjectWorkspacePage({
                 />
                 <div className="flex gap-2">
                   <input
-                    type="url"
+                    type="text"
                     dir="ltr"
                     value={footageUrl}
                     onChange={(e) => setFootageUrl(e.target.value)}

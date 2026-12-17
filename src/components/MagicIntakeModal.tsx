@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, ArrowRight, Loader2, Sparkles, X } from 'lucide-react';
+import { LocalizedDateInput } from './LocalizedDateInput';
 import { api } from '../lib/api';
 import { useLanguage } from '../lib/i18n';
 import {
@@ -292,13 +293,13 @@ export function MagicIntakeModal({
                   <label className="block text-[12.5px] font-medium text-[#C5CBDC] mb-1.5">
                     {t.magicModal.resolvedDeadline}
                   </label>
-                  <input
-                    type="date"
-                    value={deadline}
-                    onChange={(e) => setDeadline(e.target.value)}
-                    required
-                    className="w-full rounded-md border border-[#23283B] bg-[#121520] px-3 py-2 font-mono text-[13px] text-[#F4F5F8] focus:border-[#6366F1] focus:outline-none"
-                  />
+                  <div className="rounded-md border border-[#23283B] bg-[#121520] px-3 py-1.5">
+                    <LocalizedDateInput
+                      value={deadline}
+                      onChange={setDeadline}
+                      ariaLabel={t.magicModal.resolvedDeadline}
+                    />
+                  </div>
                 </div>
 
                 <div>

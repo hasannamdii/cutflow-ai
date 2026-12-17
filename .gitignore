@@ -4,6 +4,7 @@ dist/
 dist-server/
 release/
 CutFlow-AI.exe
+cutflow-ai-code-for-review.md
 .aistudio/
 coverage/
 .DS_Store

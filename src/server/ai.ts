@@ -1,4 +1,6 @@
 import { GoogleGenAI, Type } from '@google/genai';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import {
   isSafeHttpUrl,
   type AgentAction,
@@ -9,12 +11,254 @@ import {
   type ProjectDTO,
   type ProjectPriority,
   type TaskPriority,
+  type UserAiConfig,
   type VideoType,
   type WorkloadConflictWindow,
   type WorkloadOptimizationPlan,
 } from '../types.ts';
+import { agentChatResponseSchema } from '../lib/aiSchemas.ts';
+import { resolveRelativeDate } from '../lib/persianDates.ts';
 
 export const GEMINI_MODEL = 'gemini-4-hydrogen';
+
+const OFFICIAL_GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+
+const PROVIDER_DEFAULT_URLS: Record<string, string> = {
+  gemini: OFFICIAL_GEMINI_BASE,
+  openai: 'https://api.openai.com/v1',
+  openrouter: 'https://openrouter.ai/api/v1',
+  groq: 'https://api.groq.com/openai/v1',
+  custom: 'https://api.openai.com/v1',
+};
+
+function isPrivateOrBlockedIp(ip: string): boolean {
+  const normalized = ip.toLowerCase().replace(/^::ffff:/, '');
+  if (net.isIPv4(normalized)) {
+    const parts = normalized.split('.').map(Number);
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true; // link-local & cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    return false;
+  }
+  if (net.isIPv6(normalized)) {
+    if (normalized === '::1' || normalized === '::') return true;
+    if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true; // ULA
+    if (normalized.startsWith('fe80') || normalized.startsWith('fe90') || normalized.startsWith('fea0') || normalized.startsWith('feb0')) return true; // link-local
+    return false;
+  }
+  return true;
+}
+
+export async function assertSafeExternalUrl(rawUrl: string): Promise<string> {
+  if (!isSafeHttpUrl(rawUrl)) {
+    throw new Error('Invalid external URL');
+  }
+  const parsed = new URL(rawUrl);
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    throw new Error('Blocked internal or loopback host');
+  }
+  if (net.isIP(host)) {
+    if (isPrivateOrBlockedIp(host)) {
+      throw new Error('Blocked private or loopback IP');
+    }
+    return parsed.toString().replace(/\/+$/, '');
+  }
+  const records = await dns.lookup(host, { all: true });
+  if (!records.length || records.some((r) => isPrivateOrBlockedIp(r.address))) {
+    throw new Error('Blocked private or loopback DNS target');
+  }
+  return parsed.toString().replace(/\/+$/, '');
+}
+
+async function safeExternalFetch(url: string, init: RequestInit): Promise<Response> {
+  const res = await fetch(url, { ...init, redirect: 'manual' });
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error('Redirects are not allowed for external AI endpoints');
+  }
+  return res;
+}
+
+function isOfficialGeminiBase(rawBase?: string): boolean {
+  const cleaned = (rawBase ?? '').trim().replace(/\/+$/, '');
+  return !cleaned || cleaned === OFFICIAL_GEMINI_BASE;
+}
+
+async function generateWithAiConfig(input: {
+  prompt: string;
+  systemInstruction: string;
+  aiConfig?: Partial<UserAiConfig>;
+}): Promise<string | null> {
+  if (input.aiConfig?.enabled === false) {
+    return null;
+  }
+
+  const provider = input.aiConfig?.provider ?? 'gemini';
+  const model = (input.aiConfig?.model ?? '').trim() || GEMINI_MODEL;
+  const temperature =
+    typeof input.aiConfig?.temperature === 'number' ? input.aiConfig.temperature : 0.3;
+
+  if (provider === 'gemini') {
+    const official = isOfficialGeminiBase(input.aiConfig?.baseUrl);
+    if (official) {
+      const key = (input.aiConfig?.apiKey ?? '').trim() || (process.env.GEMINI_API_KEY ?? '').trim();
+      if (key.length <= 12 || PLACEHOLDER_KEYS.has(key)) {
+        return null;
+      }
+      const ai = new GoogleGenAI({
+        apiKey: key,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+      const response = await callWithRetry(() =>
+        ai.models.generateContent({
+          model,
+          contents: input.prompt,
+          config: {
+            systemInstruction: input.systemInstruction,
+            temperature,
+            responseMimeType: 'application/json',
+          },
+        })
+      );
+      return (response.text ?? '').trim();
+    }
+
+    // Custom Gemini baseUrl: strictly requires the user's own key (never server GEMINI_API_KEY)
+    const userKey = (input.aiConfig?.apiKey ?? '').trim();
+    if (!userKey) {
+      throw new Error('Custom Base URL requires your own API key');
+    }
+    const safeBase = await assertSafeExternalUrl(input.aiConfig?.baseUrl ?? '');
+    const res = await safeExternalFetch(
+      `${safeBase}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(userKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: input.systemInstruction }] },
+          contents: [{ parts: [{ text: input.prompt }] }],
+          generationConfig: { responseMimeType: 'application/json', temperature },
+        }),
+      }
+    );
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new Error(`Gemini error (${res.status}): ${txt.slice(0, 180)}`);
+    }
+    const json = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    return (json.candidates?.[0]?.content?.parts?.[0]?.text ?? '').trim();
+  }
+
+  // OpenAI / OpenRouter / Groq / Custom OpenAI-compatible (never uses server GEMINI_API_KEY)
+  const key = (input.aiConfig?.apiKey ?? '').trim();
+  const rawBase =
+    (input.aiConfig?.baseUrl ?? '').trim() ||
+    PROVIDER_DEFAULT_URLS[provider] ||
+    PROVIDER_DEFAULT_URLS.openai;
+  const safeBase = await assertSafeExternalUrl(rawBase);
+  if (!key) {
+    return null;
+  }
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${key}`,
+  };
+  if (provider === 'openrouter') {
+    headers['HTTP-Referer'] = 'https://cutflow.ai';
+    headers['X-Title'] = 'CutFlow AI';
+  }
+
+  const res = await safeExternalFetch(`${safeBase}/chat/completions`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      model,
+      temperature,
+      messages: [
+        { role: 'system', content: `${input.systemInstruction}\nAlways reply with valid JSON only.` },
+        { role: 'user', content: input.prompt },
+      ],
+    }),
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    throw new Error(`${provider} error (${res.status}): ${txt.slice(0, 180)}`);
+  }
+  const data = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  return (data.choices?.[0]?.message?.content ?? '').trim();
+}
+
+export async function fetchProviderModels(aiConfig?: Partial<UserAiConfig>): Promise<string[]> {
+  const provider = aiConfig?.provider ?? 'gemini';
+
+  if (provider === 'gemini') {
+    const official = isOfficialGeminiBase(aiConfig?.baseUrl);
+    if (official) {
+      const key = (aiConfig?.apiKey ?? '').trim() || (process.env.GEMINI_API_KEY ?? '').trim();
+      if (key.length <= 12 || PLACEHOLDER_KEYS.has(key)) {
+        throw new Error('No Gemini API key configured');
+      }
+      const res = await safeExternalFetch(`${OFFICIAL_GEMINI_BASE}/models?key=${encodeURIComponent(key)}`, {
+        method: 'GET',
+      });
+      if (!res.ok) throw new Error(`Gemini error (${res.status})`);
+      const json = (await res.json()) as {
+        models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+      };
+      return (json.models ?? [])
+        .filter((m) => !m.supportedGenerationMethods || m.supportedGenerationMethods.includes('generateContent'))
+        .map((m) => (m.name ?? '').replace(/^models\//, '').trim())
+        .filter((n) => n.length > 0 && !n.includes('tts') && !n.includes('image') && !n.includes('transcribe'));
+    }
+
+    const userKey = (aiConfig?.apiKey ?? '').trim();
+    if (!userKey) {
+      throw new Error('Custom Base URL requires your own API key');
+    }
+    const safeBase = await assertSafeExternalUrl(aiConfig?.baseUrl ?? '');
+    const res = await safeExternalFetch(`${safeBase}/models?key=${encodeURIComponent(userKey)}`, {
+      method: 'GET',
+    });
+    if (!res.ok) throw new Error(`Gemini error (${res.status})`);
+    const json = (await res.json()) as {
+      models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+    };
+    return (json.models ?? [])
+      .filter((m) => !m.supportedGenerationMethods || m.supportedGenerationMethods.includes('generateContent'))
+      .map((m) => (m.name ?? '').replace(/^models\//, '').trim())
+      .filter((n) => n.length > 0 && !n.includes('tts') && !n.includes('image') && !n.includes('transcribe'));
+  }
+
+  const rawBase =
+    (aiConfig?.baseUrl ?? '').trim() ||
+    PROVIDER_DEFAULT_URLS[provider] ||
+    PROVIDER_DEFAULT_URLS.gemini;
+  const safeBase = await assertSafeExternalUrl(rawBase);
+  const key = (aiConfig?.apiKey ?? '').trim();
+  if (!key) {
+    throw new Error('API key is required');
+  }
+  const res = await safeExternalFetch(`${safeBase}/models`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${key}` },
+  });
+  if (!res.ok) throw new Error(`${provider} error (${res.status})`);
+  const data = (await res.json()) as { data?: Array<{ id?: string }> };
+  return (data.data ?? []).map((m) => String(m.id ?? '').trim()).filter(Boolean).slice(0, 80);
+}
 
 const PLACEHOLDER_KEYS = new Set([
   '',
@@ -128,51 +372,7 @@ function normalizePriority(value: string | undefined): ProjectPriority {
 }
 
 function resolveRelativeDateFallback(rawMessage: string, todayIso: string): string {
-  const base = new Date(`${todayIso}T12:00:00`);
-  const safeBase = Number.isNaN(base.getTime()) ? new Date() : base;
-  const lower = rawMessage.toLowerCase();
-
-  const formatIso = (d: Date) => {
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
-  };
-
-  const explicitIso = rawMessage.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
-  if (explicitIso) return explicitIso[1];
-
-  if (lower.includes('tomorrow')) {
-    const d = new Date(safeBase);
-    d.setDate(d.getDate() + 1);
-    return formatIso(d);
-  }
-
-  const weekdays = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-  for (let idx = 0; idx < weekdays.length; idx++) {
-    const dayName = weekdays[idx];
-    if (lower.includes(dayName)) {
-      const currentDow = safeBase.getDay();
-      let delta = (idx - currentDow + 7) % 7;
-      if (delta === 0 || lower.includes(`next ${dayName}`)) {
-        delta = delta === 0 ? 7 : delta + (delta <= 2 ? 7 : 0);
-      }
-      const d = new Date(safeBase);
-      d.setDate(d.getDate() + delta);
-      return formatIso(d);
-    }
-  }
-
-  const inDays = lower.match(/in\s+(\d{1,2})\s+days?/);
-  if (inDays) {
-    const d = new Date(safeBase);
-    d.setDate(d.getDate() + Number(inDays[1]));
-    return formatIso(d);
-  }
-
-  const fallback = new Date(safeBase);
-  fallback.setDate(fallback.getDate() + 4);
-  return formatIso(fallback);
+  return resolveRelativeDate(rawMessage, todayIso);
 }
 
 function buildDemoMagicIntake(rawMessage: string, todayIso: string): MagicIntakeExtracted {
@@ -266,16 +466,59 @@ function buildDemoMagicIntake(rawMessage: string, todayIso: string): MagicIntake
 export async function parseMagicIntake(
   rawMessage: string,
   todayIso: string,
-  lang: AppLanguage = 'en'
+  lang: AppLanguage = 'en',
+  aiConfig?: Partial<UserAiConfig>
 ): Promise<MagicIntakeExtracted> {
-  if (!hasLiveGeminiKey()) {
-    return buildDemoMagicIntake(rawMessage, todayIso);
-  }
-
   const langRule =
     lang === 'fa'
       ? ' Write the title and deliverables strictly in natural, fluent Persian (Farsi) while keeping enum values (videoType, aspectRatio, priority) and YYYY-MM-DD dates in English/ASCII.'
       : '';
+
+  if (aiConfig && (aiConfig.apiKey || aiConfig.enabled === false || (aiConfig.provider && aiConfig.provider !== 'gemini'))) {
+    const rawText = await generateWithAiConfig({
+      prompt: `Today's date is ${todayIso}. Parse the following messy client message into a structured video editing project brief:\n\n"""\n${rawMessage}\n"""`,
+      systemInstruction:
+        'You are an executive post-production producer for a freelance video editor. Extract accurate project details and return strictly valid JSON with keys: title, clientName, clientContact, deadline (YYYY-MM-DD), videoType (REELS|YOUTUBE|AD|DOCUMENTARY), aspectRatio (9:16|16:9|1:1), priority (LOW|MEDIUM|HIGH|URGENT), rawFootageLink, briefSummary (3-5 bullet points).' +
+        langRule,
+      aiConfig,
+    });
+    if (rawText === null) {
+      return buildDemoMagicIntake(rawMessage, todayIso);
+    }
+    const parsed = JSON.parse(extractJsonBlock(rawText)) as Partial<MagicIntakeExtracted>;
+    const rawLink = String(parsed.rawFootageLink ?? '').trim();
+    const deliverables = Array.isArray(parsed.deliverables) ? parsed.deliverables.map(String) : [];
+    const summaryText =
+      String(parsed.briefSummary ?? '').trim() || deliverables.map((d) => `• ${d}`).join('\n');
+    return {
+      title: String(parsed.title ?? 'Untitled Edit').trim() || 'Untitled Edit',
+      clientName: String(parsed.clientName ?? 'Client').trim() || 'Client',
+      clientContact: String(parsed.clientContact ?? '').trim(),
+      deadline: /^\d{4}-\d{2}-\d{2}$/.test(String(parsed.deadline ?? ''))
+        ? String(parsed.deadline)
+        : resolveRelativeDateFallback(rawMessage, todayIso),
+      videoType: (['REELS', 'YOUTUBE', 'AD', 'DOCUMENTARY'].includes(String(parsed.videoType))
+        ? parsed.videoType
+        : 'REELS') as VideoType,
+      aspectRatio: (['9:16', '16:9', '1:1'].includes(String(parsed.aspectRatio))
+        ? parsed.aspectRatio
+        : '9:16') as AspectRatio,
+      priority: (['LOW', 'MEDIUM', 'HIGH', 'URGENT'].includes(String(parsed.priority))
+        ? parsed.priority
+        : 'MEDIUM') as ProjectPriority,
+      rawFootageLink: isSafeHttpUrl(rawLink) ? rawLink : '',
+      extraFootageLinks: Array.isArray(parsed.extraFootageLinks)
+        ? parsed.extraFootageLinks.map(String).filter((u) => isSafeHttpUrl(u))
+        : [],
+      deliverables,
+      briefSummary: summaryText,
+      isDemo: false,
+    };
+  }
+
+  if (!hasLiveGeminiKey()) {
+    return buildDemoMagicIntake(rawMessage, todayIso);
+  }
 
   const ai = getGeminiClient();
   const response = await callWithRetry(() =>
@@ -368,47 +611,52 @@ export async function formatPublicIntakeBrief(input: {
   lang?: AppLanguage;
 }): Promise<{ briefSummary: string; isDemo: boolean }> {
   const isFa = input.lang === 'fa';
+  const cleanLines = input.notes
+    .split(/\n+/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const fallbackBullets = isFa
+    ? [
+        `• فرمت خروجی: ${input.videoType} با نسبت تصویر ${input.aspectRatio} برای ${input.clientName}.`,
+        `• موعد تحویل هدف: ${input.deadline} — ارسال نسخه اولیه برای بازبینی حداقل ۲۴ ساعت قبل.`,
+        ...(cleanLines.length > 0
+          ? cleanLines.slice(0, 4).map((l) => `• نکته مشتری: ${l.replace(/^[-•*]\s*/, '')}`)
+          : ['• تدوین استاندارد استودیویی با ریتم مناسب، اصلاح رنگ و بالانس صدای ۱۴- LUFS.']),
+      ]
+    : [
+        `• Format: ${input.videoType} master deliverable in ${input.aspectRatio} aspect ratio for ${input.clientName}.`,
+        `• Target Delivery: ${input.deadline} — schedule first rough cut check-in 24h prior.`,
+        ...(cleanLines.length > 0
+          ? cleanLines.slice(0, 4).map((l) => `• Client Direction: ${l.replace(/^[-•*]\s*/, '')}`)
+          : ['• Creative Direction: Standard studio pacing, color balance, and loudness-normalized audio mix.']),
+      ];
+
   if (!hasLiveGeminiKey()) {
-    const cleanLines = input.notes
-      .split(/\n+/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    const bullets = isFa
-      ? [
-          `• فرمت خروجی: ${input.videoType} با نسبت تصویر ${input.aspectRatio} برای ${input.clientName}.`,
-          `• موعد تحویل هدف: ${input.deadline} — ارسال نسخه اولیه برای بازبینی حداقل ۲۴ ساعت قبل.`,
-          ...(cleanLines.length > 0
-            ? cleanLines.slice(0, 4).map((l) => `• نکته مشتری: ${l.replace(/^[-•*]\s*/, '')}`)
-            : ['• تدوین استاندارد استودیویی با ریتم مناسب، اصلاح رنگ و بالانس صدای ۱۴- LUFS.']),
-        ]
-      : [
-          `• Format: ${input.videoType} master deliverable in ${input.aspectRatio} aspect ratio for ${input.clientName}.`,
-          `• Target Delivery: ${input.deadline} — schedule first rough cut check-in 24h prior.`,
-          ...(cleanLines.length > 0
-            ? cleanLines.slice(0, 4).map((l) => `• Client Direction: ${l.replace(/^[-•*]\s*/, '')}`)
-            : ['• Creative Direction: Standard studio pacing, color balance, and loudness-normalized audio mix.']),
-        ];
-    return { briefSummary: bullets.join('\n'), isDemo: true };
+    return { briefSummary: fallbackBullets.join('\n'), isDemo: true };
   }
 
-  const ai = getGeminiClient();
-  const response = await callWithRetry(() =>
-    ai.models.generateContent({
-      model: GEMINI_MODEL,
-      contents: `Client: ${input.clientName}\nProject: ${input.title}\nType: ${input.videoType} (${input.aspectRatio})\nDeadline: ${input.deadline}\nClient Notes:\n${input.notes || 'No extra notes provided.'}`,
-      config: {
-        systemInstruction: isFa
-          ? 'این سفارش ویدیویی را در ۳ تا ۵ بولت‌پوینت کوتاه، حرفه‌ای و کاربردی برای تدوینگر به زبان فارسی روان خلاصه کن (هر خط با "• " شروع شود). زیر ۹۰ کلمه باشد.'
-          : 'Summarize this client video order into 3 to 5 crisp, scannable production bullet points starting with "• ". Keep it under 90 words, actionable for a video editor, and free of fluff.',
-      },
-    })
-  );
+  try {
+    const ai = getGeminiClient();
+    const response = await callWithRetry(() =>
+      ai.models.generateContent({
+        model: GEMINI_MODEL,
+        contents: `Client: ${input.clientName}\nProject: ${input.title}\nType: ${input.videoType} (${input.aspectRatio})\nDeadline: ${input.deadline}\nClient Notes:\n${input.notes || 'No extra notes provided.'}`,
+        config: {
+          systemInstruction: isFa
+            ? 'این سفارش ویدیویی را در ۳ تا ۵ بولت‌پوینت کوتاه، حرفه‌ای و کاربردی برای تدوینگر به زبان فارسی روان خلاصه کن (هر خط با "• " شروع شود). زیر ۹۰ کلمه باشد.'
+            : 'Summarize this client video order into 3 to 5 crisp, scannable production bullet points starting with "• ". Keep it under 90 words, actionable for a video editor, and free of fluff.',
+        },
+      })
+    );
 
-  const text = (response.text ?? '').trim();
-  return {
-    briefSummary: text || `• Produce ${input.videoType} (${input.aspectRatio}) edit for ${input.clientName}.`,
-    isDemo: false,
-  };
+    const text = (response.text ?? '').trim();
+    return {
+      briefSummary: text || fallbackBullets.join('\n'),
+      isDemo: false,
+    };
+  } catch {
+    return { briefSummary: fallbackBullets.join('\n'), isDemo: true };
+  }
 }
 
 export async function analyzeWorkloadSchedule(input: {
@@ -569,16 +817,65 @@ export async function analyzeWorkloadSchedule(input: {
   };
 }
 
-function buildDemoAgentResponse(message: string, todayIso: string, lang: AppLanguage): AgentChatResponse {
+function buildDemoAgentResponse(
+  message: string,
+  todayIso: string,
+  lang: AppLanguage,
+  projects: ProjectDTO[] = []
+): AgentChatResponse {
   const lower = message.toLowerCase();
   const isFa = lang === 'fa' || /[\u0600-\u06FF]/.test(message);
 
-  if (lower.includes('پروژه') || lower.includes('project') || lower.includes('کلاینت') || lower.includes('client') || lower.includes('ریلز') || lower.includes('reel')) {
+  // Questions must NEVER create fake tasks or projects
+  const isQuestion =
+    message.includes('؟') ||
+    message.includes('?') ||
+    /^(کدوم|کدام|چرا|چطور|چی|چند|آیا|which|what|who|when|how|why|is there|are there)\b/i.test(
+      message.trim()
+    );
+
+  if (isQuestion) {
+    const active = projects
+      .filter((p) => p.status !== 'DELIVERED')
+      .sort((a, b) => a.deadline.localeCompare(b.deadline));
+    if (active.length === 0) {
+      return {
+        reply: isFa
+          ? 'در حال حاضر پروژه فعالی ثبت نشده است. برای شروع می‌توانید از تب «پروژه جدید» یا دستور ساخت پروژه استفاده کنید.'
+          : 'You currently have no active projects. Use Add Project or ask me to create one.',
+        actions: [],
+        isDemo: true,
+      };
+    }
+    const top = active[0];
+    return {
+      reply: isFa
+        ? `فوری‌ترین پروژه فعلی «${top.title}» (${top.clientName}) با ددلاین ${top.deadline.slice(0, 10)} و اولویت ${top.priority} است.`
+        : `Your most urgent active project is "${top.title}" (${top.clientName}), due ${top.deadline.slice(0, 10)} (${top.priority}).`,
+      actions: [],
+      isDemo: true,
+    };
+  }
+
+  const wantsCreate =
+    lower.includes('بساز') ||
+    lower.includes('بزن') ||
+    lower.includes('اضافه') ||
+    lower.includes('ایجاد') ||
+    lower.includes('ثبت') ||
+    lower.includes('create') ||
+    lower.includes('add') ||
+    lower.includes('new');
+
+  if (
+    wantsCreate &&
+    (lower.includes('پروژه') || lower.includes('project') || lower.includes('کلاینت') || lower.includes('client'))
+  ) {
     const extracted = buildDemoMagicIntake(message, todayIso);
     return {
       reply: isFa
-        ? `پروژه «${extracted.title}» را با مشخصات مورد نظر آماده و به بخش پروژه‌ها اضافه کردم.`
-        : `Created project "${extracted.title}" and added it to your pipeline.`,
+        ? `پیشنهاد ساخت پروژه «${extracted.title}» با ددلاین ${extracted.deadline} آماده شد. برای ثبت نهایی دکمه تأیید را بزنید.`
+        : `Prepared project "${extracted.title}" (due ${extracted.deadline}). Confirm below to create it.`,
       actions: [
         {
           type: 'CREATE_PROJECT',
@@ -596,13 +893,19 @@ function buildDemoAgentResponse(message: string, todayIso: string, lang: AppLang
     };
   }
 
-  if (lower.includes('تسک') || lower.includes('کار') || lower.includes('task') || lower.includes('todo') || lower.includes('یادآور')) {
+  if (
+    wantsCreate &&
+    (lower.includes('تسک') || lower.includes('کار') || lower.includes('task') || lower.includes('todo') || lower.includes('یادآور'))
+  ) {
     const dateKey = resolveRelativeDateFallback(message, todayIso);
-    const cleanTitle = message.replace(/^(یه |یک )?(تسک|کار|add task|create task)\s*(بزن|بساز|اضافه کن|بگذار|for)?\s*/i, '').trim() || (isFa ? 'کار تدوین جدید' : 'New Edit Task');
+    const cleanTitle =
+      message
+        .replace(/^(یه |یک )?(تسک|کار|add task|create task)\s*(بزن|بساز|اضافه کن|بگذار|for)?\s*/i, '')
+        .trim() || (isFa ? 'کار تدوین جدید' : 'New Edit Task');
     return {
       reply: isFa
-        ? `تسک «${cleanTitle}» برای تاریخ ${dateKey} به لیست کارها اضافه شد.`
-        : `Added task "${cleanTitle}" for ${dateKey} to your To-Do list.`,
+        ? `پیشنهاد افزودن تسک «${cleanTitle}» برای تاریخ ${dateKey} آماده شد. برای ثبت دکمه تأیید را بزنید.`
+        : `Prepared task "${cleanTitle}" for ${dateKey}. Confirm below to add it.`,
       actions: [
         {
           type: 'CREATE_TASK',
@@ -638,15 +941,12 @@ function buildDemoAgentResponse(message: string, todayIso: string, lang: AppLang
 
 export async function runAgentCommand(input: {
   message: string;
+  history?: Array<{ role: 'user' | 'assistant'; text: string }>;
   todayIso: string;
   lang: AppLanguage;
   projects: ProjectDTO[];
+  aiConfig?: Partial<UserAiConfig>;
 }): Promise<AgentChatResponse> {
-  if (!hasLiveGeminiKey()) {
-    return buildDemoAgentResponse(input.message, input.todayIso, input.lang);
-  }
-
-  const ai = getGeminiClient();
   const projectList = input.projects.slice(0, 12).map((p) => ({
     id: p.id,
     title: p.title,
@@ -656,29 +956,46 @@ export async function runAgentCommand(input: {
   }));
 
   const isFa = input.lang === 'fa' || /[\u0600-\u06FF]/.test(input.message);
+  const systemInstruction =
+    'You are CutFlow AI Agent, an intelligent post-production assistant for a video editor. ' +
+    'Analyze the user\'s request and decide what concrete actions to take:\n' +
+    '1. If the user asks to add/create a task/todo/reminder (e.g. "یه تسک بزن...", "add task..."), output a CREATE_TASK action with title, dateKey (YYYY-MM-DD resolved from today\'s date), priority (LOW|MEDIUM|HIGH), optional notes, and optional matching projectId.\n' +
+    '2. If the user asks to add/create a project or pastes a client brief/description (e.g. "یه پروژه اضافه کن...", "new project for..."), output a CREATE_PROJECT action with title, clientName, deadline (YYYY-MM-DD), videoType (REELS|YOUTUBE|AD|DOCUMENTARY), aspectRatio (9:16|16:9|1:1), priority (LOW|MEDIUM|HIGH|URGENT), briefSummary, and optional rawFootageLink.\n' +
+    '3. If the user asks to plan their day, schedule edits, or optimize time, output a SCHEDULE_PLAN action with title, totalDuration (e.g. "4H 30M"), and blocks ([{label, timeRange, priority}]).\n' +
+    '4. You can also combine multiple actions if asked.\n' +
+    (isFa
+      ? 'Write "reply", task/project titles, notes, briefSummary, and block labels in natural fluent Persian (Farsi), while keeping enum values and YYYY-MM-DD dates in ASCII.'
+      : 'Write "reply" and descriptions in concise, production-savvy English.') +
+    '\nReturn strictly valid JSON with keys "reply" (string) and "actions" (array).';
 
-  const response = await callWithRetry(() =>
-    ai.models.generateContent({
-      model: GEMINI_MODEL,
-      contents: `Today's date is ${input.todayIso}.\nExisting projects: ${JSON.stringify(projectList)}\nUser request: """${input.message}"""`,
-      config: {
-        systemInstruction:
-          'You are CutFlow AI Agent, an intelligent post-production assistant for a video editor. ' +
-          'Analyze the user\'s request and decide what concrete actions to take:\n' +
-          '1. If the user asks to add/create a task/todo/reminder (e.g. "یه تسک بزن...", "add task..."), output a CREATE_TASK action with title, dateKey (YYYY-MM-DD resolved from today\'s date), priority (LOW|MEDIUM|HIGH), optional notes, and optional matching projectId.\n' +
-          '2. If the user asks to add/create a project or pastes a client brief/description (e.g. "یه پروژه اضافه کن...", "new project for..."), output a CREATE_PROJECT action with title, clientName, deadline (YYYY-MM-DD), videoType (REELS|YOUTUBE|AD|DOCUMENTARY), aspectRatio (9:16|16:9|1:1), priority (LOW|MEDIUM|HIGH|URGENT), briefSummary, and optional rawFootageLink.\n' +
-          '3. If the user asks to plan their day, schedule edits, or optimize time, output a SCHEDULE_PLAN action with title, totalDuration (e.g. "4H 30M"), and blocks ([{label, timeRange, priority}]).\n' +
-          '4. You can also combine multiple actions if asked.\n' +
-          (isFa
-            ? 'Write "reply", task/project titles, notes, briefSummary, and block labels in natural fluent Persian (Farsi), while keeping enum values and YYYY-MM-DD dates in ASCII.'
-            : 'Write "reply" and descriptions in concise, production-savvy English.') +
-          '\nReturn strictly valid JSON with keys "reply" (string) and "actions" (array).',
-        responseMimeType: 'application/json',
-      },
-    })
-  );
+  const historyBlock =
+    input.history && input.history.length > 0
+      ? `Recent conversation:\n${input.history
+          .slice(-10)
+          .map((h) => `${h.role === 'user' ? 'User' : 'Assistant'}: ${h.text}`)
+          .join('\n')}\n\n`
+      : '';
 
-  const parsed = JSON.parse(extractJsonBlock(response.text ?? '{}')) as {
+  const rawText = await generateWithAiConfig({
+    prompt: `Today's date is ${input.todayIso}.\nExisting projects: ${JSON.stringify(projectList)}\n${historyBlock}User request: """${input.message}"""`,
+    systemInstruction,
+    aiConfig: input.aiConfig,
+  });
+
+  if (rawText === null) {
+    return buildDemoAgentResponse(input.message, input.todayIso, input.lang, input.projects);
+  }
+
+  const rawParsed = JSON.parse(extractJsonBlock(rawText));
+  const validated = agentChatResponseSchema.safeParse(rawParsed);
+  if (validated.success) {
+    return {
+      reply: validated.data.reply,
+      actions: validated.data.actions as AgentAction[],
+      isDemo: false,
+    };
+  }
+  const parsed = rawParsed as {
     reply?: string;
     actions?: Array<Record<string, unknown>>;
   };

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Bell, BellRing, Calendar, Check, CheckCircle2, FolderKanban, X } from 'lucide-react';
 import { useLanguage } from '../lib/i18n';
 import { formatLocalizedShortDate, toLocalizedDigits } from '../lib/jalali';
+import { ensureNotificationPermission, isNativeApp } from '../lib/nativePlatform';
 import type { ReminderAlertDTO } from '../types';
 import { useToast } from './ToastProvider';
 
@@ -177,12 +178,12 @@ export function ReminderBell({
         onClick={() => setOpen((v) => !v)}
         aria-label={t.reminders.title}
         aria-expanded={open}
-        className={`relative inline-flex items-center justify-center rounded-md border px-2.5 py-2 transition-colors cursor-pointer ${
+        className={`relative inline-flex items-center justify-center h-9 rounded-full cf-glass px-2.5 transition-opacity cursor-pointer ${
           open
-            ? 'border-[#6366F1] bg-[#181C2B] text-white'
+            ? 'ring-2 ring-[#6366F1] text-[#818CF8]'
             : reminders.length > 0
-              ? 'border-amber-500/40 bg-[#121520] hover:bg-[#181C2B] text-amber-300'
-              : 'border-[#23283B] bg-[#121520] hover:bg-[#181C2B] text-[#C5CBDC]'
+              ? 'text-amber-400'
+              : 'text-[#818CF8]'
         }`}
       >
         {reminders.length > 0 ? (
@@ -199,12 +200,12 @@ export function ReminderBell({
 
       {open && (
         <div
-          className={`absolute top-full mt-2 z-50 w-[340px] sm:w-[380px] max-w-[calc(100vw-2rem)] rounded-xl border border-[#23283B] bg-[#0D0F17] shadow-2xl overflow-hidden ${
+          className={`absolute top-full mt-2 z-50 w-[320px] sm:w-[360px] max-w-[calc(100vw-2rem)] rounded-2xl cf-glass shadow-2xl overflow-hidden ${
             isRtl ? 'left-0' : 'right-0'
           }`}
         >
           {/* Header */}
-          <div className="flex items-center justify-between gap-2 border-b border-[#23283B] px-4 py-3 bg-[#121520]">
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--cf-border)] px-4 py-3">
             <div className="min-w-0">
               <p className="font-display text-[13.5px] font-semibold text-[#F4F5F8]">
                 {t.reminders.title}
@@ -325,29 +326,55 @@ export function ReminderBell({
             )}
           </div>
 
-          {/* Browser Notification Opt-in Footer */}
+          {/* Notification Opt-in Footer */}
           <div className="border-t border-[#23283B] bg-[#121520] px-4 py-2.5 flex items-center justify-between gap-2">
             <span className="text-[11.5px] text-[#8E95AD]">
-              {!supportsBrowserNotif
-                ? t.reminders.browserNotifUnsupported
-                : permission === 'denied'
-                  ? t.reminders.browserNotifDenied
-                  : browserAlertsEnabled
-                    ? t.reminders.browserNotifOn
-                    : t.reminders.browserNotifOff}
+              {isNativeApp()
+                ? lang === 'fa'
+                  ? 'اعلان‌های محلی موبایل فعال‌اند'
+                  : 'Native mobile alerts ready'
+                : !supportsBrowserNotif
+                  ? t.reminders.browserNotifUnsupported
+                  : permission === 'denied'
+                    ? t.reminders.browserNotifDenied
+                    : browserAlertsEnabled
+                      ? t.reminders.browserNotifOn
+                      : t.reminders.browserNotifOff}
             </span>
-            {supportsBrowserNotif && (
+            {isNativeApp() ? (
               <button
                 type="button"
-                onClick={() => void handleToggleBrowserNotif()}
-                className={`rounded-md border px-2.5 py-1 text-[11.5px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                  browserAlertsEnabled
-                    ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
-                    : 'border-[#23283B] bg-[#0D0F17] hover:bg-[#181C2B] text-[#F4F5F8]'
-                }`}
+                onClick={async () => {
+                  const granted = await ensureNotificationPermission();
+                  notify(
+                    granted
+                      ? lang === 'fa'
+                        ? 'مجوز اعلان‌های موبایل فعال است.'
+                        : 'Mobile notification permission granted.'
+                      : lang === 'fa'
+                        ? 'مجوز اعلان رد شده است؛ از تنظیمات گوشی فعال کنید.'
+                        : 'Notification permission denied; enable it in device Settings.',
+                    granted ? 'success' : 'error'
+                  );
+                }}
+                className="rounded-md border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1 text-[11.5px] font-medium text-emerald-300 cursor-pointer whitespace-nowrap"
               >
-                {browserAlertsEnabled ? t.reminders.browserNotifOn : t.reminders.browserNotifOff}
+                {lang === 'fa' ? 'بررسی مجوز' : 'Check Permission'}
               </button>
+            ) : (
+              supportsBrowserNotif && (
+                <button
+                  type="button"
+                  onClick={() => void handleToggleBrowserNotif()}
+                  className={`rounded-md border px-2.5 py-1 text-[11.5px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    browserAlertsEnabled
+                      ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+                      : 'border-[#23283B] bg-[#0D0F17] hover:bg-[#181C2B] text-[#F4F5F8]'
+                  }`}
+                >
+                  {browserAlertsEnabled ? t.reminders.browserNotifOn : t.reminders.browserNotifOff}
+                </button>
+              )
             )}
           </div>
         </div>

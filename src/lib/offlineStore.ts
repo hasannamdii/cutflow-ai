@@ -15,15 +15,23 @@ import {
   type ProjectStatus,
   type ReferenceItemDTO,
   type RevisionItemDTO,
+  type SubtaskItemDTO,
   type TaskPriority,
   type VideoType,
   type WorkloadConflictWindow,
   type WorkloadOptimizationPlan,
 } from '../types';
+import {
+  agentChatResponseSchema,
+  backupBundleSchema,
+  magicIntakeResponseSchema,
+} from './aiSchemas';
+import { getProviderMeta, readAiSettings } from './aiSettings';
+import { resolveRelativeDate } from './persianDates';
 
 const PROJECTS_KEY = 'cutflow_offline_projects_v1';
 const TASKS_KEY = 'cutflow_offline_tasks_v1';
-const OFFLINE_API_KEY_STORAGE = 'cutflow_offline_gemini_key';
+const LEGACY_SUBTASKS_KEY = 'cutflow_subtasks_v1';
 
 function makeId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -31,240 +39,161 @@ function makeId(prefix: string): string {
 
 function makeTrackingCode(): string {
   const year = new Date().getFullYear();
-  const suffix = Math.floor(1000 + Math.random() * 9000);
+  const suffix = Math.random().toString(36).slice(2, 8).toUpperCase();
   return `CF-${year}-${suffix}`;
 }
 
-function addDaysIso(days: number): string {
-  const now = new Date();
-  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, 17, 0, 0, 0);
-  return d.toISOString();
+function readJsonArraySafe<T>(key: string): T[] {
+  const raw = window.localStorage.getItem(key);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      throw new Error(`Invalid stored format for ${key}`);
+    }
+    return parsed as T[];
+  } catch (err) {
+    // Preserve corrupted data copy; never overwrite user data silently
+    try {
+      window.localStorage.setItem(`cutflow_corrupted_${key}_${Date.now()}`, raw);
+    } catch {
+      // ignore if quota full
+    }
+    throw new Error(`Corrupted local data detected in ${key}: ${(err as Error).message}`);
+  }
 }
 
-function seedProjects(): ProjectDTO[] {
-  const nowIso = new Date().toISOString();
-  const p1Id = 'proj_seed_1';
-  const p2Id = 'proj_seed_2';
-  return [
-    {
-      id: p1Id,
-      trackingCode: 'CF-2026-1042',
-      title: 'Launch Reel: AeroPulse Carbon Runner',
-      clientName: 'Veloce Athletics',
-      clientContact: 'maya@veloceathletics.co',
-      status: 'IN_PROGRESS',
-      priority: 'URGENT',
-      deadline: addDaysIso(2),
-      videoType: 'REELS',
-      aspectRatio: '9:16',
-      rawFootageLink: 'https://drive.google.com/drive/folders/veloce-aeropulse-raw-4k',
-      briefSummary:
-        '• Deliver a 42-second vertical launch reel showcasing the AeroPulse carbon-plate midsole flex in 120fps.\n• Open with a 2-second kinetic cold open before dropping into percussion-synced stride cuts.',
-      revisionNotes: 'Keep grade cool and crisp under stadium floodlights.',
-      createdAt: nowIso,
-      updatedAt: nowIso,
-      footageLinks: [
-        {
-          id: 'ft_seed_1',
-          projectId: p1Id,
-          label: 'A-Cam RED Komodo 120fps Track Takes',
-          url: 'https://drive.google.com/drive/folders/veloce-aeropulse-raw-4k',
-          createdAt: nowIso,
-        },
-      ],
-      references: [
-        {
-          id: 'ref_seed_1',
-          projectId: p1Id,
-          title: 'Nike Vaporfly Kinetic Stride Cutdown',
-          url: 'https://www.instagram.com/nikerunning/',
-          creator: 'Nike Running Creative',
-          styleNotes: 'Match-cut heel strikes across three surfaces with sub-bass riser.',
-          source: 'MANUAL',
-          createdAt: nowIso,
-        },
-      ],
-      revisions: [
-        {
-          id: 'rev_seed_1',
-          projectId: p1Id,
-          text: 'Trim intro cold open to 2.2s before first beat drop',
-          completed: true,
-          category: 'CLIENT_NOTE',
-          createdAt: nowIso,
-        },
-        {
-          id: 'rev_seed_2',
-          projectId: p1Id,
-          text: 'Lift shadows +8% on macro carbon plate shot at 0:14',
-          completed: false,
-          category: 'CLIENT_NOTE',
-          createdAt: nowIso,
-        },
-      ],
-    },
-    {
-      id: p2Id,
-      trackingCode: 'CF-2026-1048',
-      title: 'Founder Documentary: Inside Zero-Latency Audio',
-      clientName: 'Kestrel Acoustics',
-      clientContact: 'devon@kestrel.audio',
-      status: 'IN_REVISION',
-      priority: 'HIGH',
-      deadline: addDaysIso(3),
-      videoType: 'YOUTUBE',
-      aspectRatio: '16:9',
-      rawFootageLink: 'https://frame.io/presentations/kestrel-doc-a-cam-b-cam',
-      briefSummary:
-        '• Edit an 11-minute YouTube mini-documentary following Kestrel Acoustics through their anechoic chamber prototype test.',
-      revisionNotes: 'Tighten dialogue trims between 4:20 and 6:00.',
-      createdAt: nowIso,
-      updatedAt: nowIso,
-      footageLinks: [],
-      references: [],
-      revisions: [
-        {
-          id: 'rev_seed_3',
-          projectId: p2Id,
-          text: 'Normalize founder lavalier mic to -14 LUFS across Act 2',
-          completed: false,
-          category: 'CLIENT_NOTE',
-          createdAt: nowIso,
-        },
-      ],
-    },
-  ];
-}
-
-function seedTasks(projects: ProjectDTO[]): DailyTaskDTO[] {
-  const nowIso = new Date().toISOString();
-  const todayKey = dateKeyFromDate(new Date());
-  const tomorrow = new Date();
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  const tomorrowKey = dateKeyFromDate(tomorrow);
-
-  return [
-    {
-      id: 'task_seed_1',
-      dateKey: todayKey,
-      title: 'Sync RED 120fps proxies & build rough assembly',
-      notes: 'Check audio scratch track alignment before beat-cut pass.',
-      completed: false,
-      priority: 'HIGH',
-      reminderDaysBefore: 0,
-      reminderDismissed: false,
-      projectId: projects[0]?.id ?? null,
-      projectTitle: projects[0]?.title ?? null,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    },
-    {
-      id: 'task_seed_2',
-      dateKey: tomorrowKey,
-      title: 'Send Frame.io rough cut link to client for review',
-      notes: 'Export 1080p H.264 watermarked preview.',
-      completed: false,
-      priority: 'MEDIUM',
-      reminderDaysBefore: 1,
-      reminderDismissed: false,
-      projectId: projects[0]?.id ?? null,
-      projectTitle: projects[0]?.title ?? null,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    },
-  ];
+function writeJsonStrict(key: string, value: unknown): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch (err) {
+    throw new Error(`Storage write failed (device storage may be full): ${(err as Error).message}`);
+  }
 }
 
 function readProjects(): ProjectDTO[] {
-  try {
-    const raw = window.localStorage.getItem(PROJECTS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed;
-    }
-  } catch {
-    // ignore
-  }
-  const seeded = seedProjects();
-  writeProjects(seeded);
-  return seeded;
+  return readJsonArraySafe<ProjectDTO>(PROJECTS_KEY);
 }
 
 function writeProjects(projects: ProjectDTO[]): void {
-  try {
-    window.localStorage.setItem(PROJECTS_KEY, JSON.stringify(projects));
-  } catch {
-    // ignore quota errors
-  }
+  writeJsonStrict(PROJECTS_KEY, projects);
 }
 
 function readTasks(): DailyTaskDTO[] {
+  const tasks = readJsonArraySafe<DailyTaskDTO>(TASKS_KEY);
+  // One-time non-destructive migration of legacy subtasks into task.subtasks
   try {
-    const raw = window.localStorage.getItem(TASKS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed;
+    const legacyRaw = window.localStorage.getItem(LEGACY_SUBTASKS_KEY);
+    if (legacyRaw) {
+      const legacyMap = JSON.parse(legacyRaw) as Record<string, SubtaskItemDTO[]>;
+      let changed = false;
+      for (const task of tasks) {
+        if ((!task.subtasks || task.subtasks.length === 0) && Array.isArray(legacyMap[task.id])) {
+          task.subtasks = legacyMap[task.id];
+          changed = true;
+        }
+      }
+      if (changed) writeJsonStrict(TASKS_KEY, tasks);
+      window.localStorage.removeItem(LEGACY_SUBTASKS_KEY);
     }
   } catch {
-    // ignore
+    // keep existing tasks intact
   }
-  const seeded = seedTasks(readProjects());
-  writeTasks(seeded);
-  return seeded;
+  return tasks;
 }
 
 function writeTasks(tasks: DailyTaskDTO[]): void {
-  try {
-    window.localStorage.setItem(TASKS_KEY, JSON.stringify(tasks));
-  } catch {
-    // ignore quota errors
-  }
+  writeJsonStrict(TASKS_KEY, tasks);
 }
 
-function getOfflineGeminiKey(): string {
-  try {
-    return (window.localStorage.getItem(OFFLINE_API_KEY_STORAGE) ?? '').trim();
-  } catch {
-    return '';
+async function callAiDirect(prompt: string, systemInstruction: string): Promise<string | null> {
+  const cfg = readAiSettings();
+  if (!cfg.enabled) return null;
+  const key = cfg.apiKey.trim();
+  if (!key) {
+    // Gracefully fall back to Local Smart Assistant when no API key is configured
+    return null;
   }
-}
 
-async function callGeminiDirect(prompt: string, systemInstruction: string): Promise<string | null> {
-  const key = getOfflineGeminiKey();
-  if (!key) return null;
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key=${encodeURIComponent(key)}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemInstruction }] },
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { responseMimeType: 'application/json' },
-      }),
+  const meta = getProviderMeta(cfg.provider);
+  const baseUrl = (cfg.baseUrl.trim() || meta.defaultBaseUrl).replace(/\/+$/, '');
+  const model = cfg.model.trim() || meta.presetModels[0];
+
+  if (cfg.provider === 'gemini') {
+    const res = await fetch(
+      `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemInstruction }] },
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { responseMimeType: 'application/json', temperature: cfg.temperature },
+        }),
+      }
+    );
+    if (!res.ok) {
+      throw new Error(`Gemini API error (${res.status}). Check your API key and model.`);
     }
-  );
-  if (!res.ok) return null;
-  const json = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    const json = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const text = json.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+    if (!text.trim()) throw new Error('Gemini returned an empty response');
+    return text.trim();
+  }
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${key}`,
   };
-  return json.candidates?.[0]?.content?.parts?.[0]?.text ?? null;
+  const res = await fetch(`${baseUrl}/chat/completions`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      model,
+      temperature: cfg.temperature,
+      messages: [
+        { role: 'system', content: `${systemInstruction}\nAlways reply with valid JSON only.` },
+        { role: 'user', content: prompt },
+      ],
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`${cfg.provider} API error (${res.status}). Check your API key and model.`);
+  }
+  const data = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const text = data.choices?.[0]?.message?.content ?? '';
+  if (!text.trim()) throw new Error('AI provider returned an empty response');
+  return text.trim();
 }
 
 function normalizeDeadlineIso(raw: string): string {
   const trimmed = raw.trim();
-  const normalized = /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? `${trimmed}T17:00:00` : trimmed;
-  const d = new Date(normalized);
-  return Number.isNaN(d.getTime()) ? addDaysIso(3) : d.toISOString();
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (isoMatch) {
+    return new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]), 12, 0, 0, 0).toISOString();
+  }
+  const d = new Date(trimmed);
+  if (Number.isNaN(d.getTime())) {
+    const fallback = new Date();
+    fallback.setDate(fallback.getDate() + 3);
+    fallback.setHours(12, 0, 0, 0);
+    return fallback.toISOString();
+  }
+  return d.toISOString();
 }
 
 export const offlineStore = {
   getHealth(): AppHealthStatus {
     const projects = readProjects();
+    const cfg = readAiSettings();
     return {
       ok: true,
-      aiMode: getOfflineGeminiKey() ? 'LIVE' : 'DEMO',
-      model: 'gemini-4-hydrogen (offline-app)',
+      aiMode: cfg.enabled && cfg.apiKey.trim().length > 0 ? 'LIVE' : 'DEMO',
+      model: `${cfg.model} (${cfg.provider})`,
       projectCount: projects.length,
     };
   },
@@ -297,7 +226,7 @@ export const offlineStore = {
     const nowIso = new Date().toISOString();
     const id = makeId('proj');
     const footageLinks: FootageLinkDTO[] = [];
-    if (payload.rawFootageLink && isSafeHttpUrl(payload.rawFootageLink)) {
+    if (payload.rawFootageLink && !/^(javascript|data|vbscript):/i.test(payload.rawFootageLink.trim())) {
       footageLinks.push({
         id: makeId('ft'),
         projectId: id,
@@ -342,6 +271,36 @@ export const offlineStore = {
     return created;
   },
 
+  loadFictionalSampleProject(lang: AppLanguage = 'en'): { project: ProjectDTO; task: DailyTaskDTO } {
+    const isFa = lang === 'fa';
+    const d = new Date();
+    d.setDate(d.getDate() + 2);
+    const deadlineKey = dateKeyFromDate(d);
+    const project = this.createProject({
+      title: isFa ? 'نمونه: تیزر معرفی استودیو سحاب' : 'Sample: Nebula Motion Teaser',
+      clientName: isFa ? 'استودیو سحاب (نمونه)' : 'Nebula Studio (Sample)',
+      priority: 'HIGH',
+      deadline: deadlineKey,
+      videoType: 'REELS',
+      aspectRatio: '9:16',
+      briefSummary: isFa
+        ? '• تدوین ریلز ۳۰ ثانیه‌ای با ریتم تند و زیرنویس تمیز\n• خروجی ۹:۱۶ با صدای تنظیم‌شده روی -14 LUFS'
+        : '• 30s vertical cut with crisp captions\n• Export 9:16 master normalized to -14 LUFS',
+    });
+    const task = this.createTask({
+      dateKey: dateKeyFromDate(new Date()),
+      title: isFa ? 'نمونه: سینک صدا و تدوین اولیه' : 'Sample: Sync audio & rough assembly',
+      priority: 'HIGH',
+      reminderDaysBefore: 0,
+      projectId: project.id,
+      subtasks: [
+        { id: makeId('sub'), text: isFa ? 'ساخت پروکسی 1080p' : 'Generate 1080p proxies', done: true },
+        { id: makeId('sub'), text: isFa ? 'تنظیم رنگ نهایی' : 'Final color balance pass', done: false },
+      ],
+    });
+    return { project, task };
+  },
+
   updateProject(
     id: string,
     payload: Partial<{
@@ -376,6 +335,16 @@ export const offlineStore = {
   deleteProject(id: string): void {
     const projects = readProjects().filter((p) => p.id !== id);
     writeProjects(projects);
+    const tasks = readTasks();
+    let changed = false;
+    const nextTasks = tasks.map((t) => {
+      if (t.projectId === id) {
+        changed = true;
+        return { ...t, projectId: null, projectTitle: null };
+      }
+      return t;
+    });
+    if (changed) writeTasks(nextTasks);
   },
 
   listTasks(dateKey?: string): DailyTaskDTO[] {
@@ -390,6 +359,7 @@ export const offlineStore = {
     priority?: TaskPriority;
     reminderDaysBefore?: number | null;
     projectId?: string | null;
+    subtasks?: SubtaskItemDTO[];
   }): DailyTaskDTO {
     const tasks = readTasks();
     const projects = readProjects();
@@ -406,6 +376,7 @@ export const offlineStore = {
       reminderDismissed: false,
       projectId: proj ? proj.id : null,
       projectTitle: proj ? proj.title : null,
+      subtasks: payload.subtasks ?? [],
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -424,6 +395,7 @@ export const offlineStore = {
       reminderDaysBefore: number | null;
       reminderDismissed: boolean;
       projectId: string | null;
+      subtasks: SubtaskItemDTO[];
     }>
   ): DailyTaskDTO {
     const tasks = readTasks();
@@ -553,6 +525,39 @@ export const offlineStore = {
     writeProjects(projects);
   },
 
+  exportBackupJson(): string {
+    return JSON.stringify(
+      {
+        schemaVersion: 1,
+        app: 'CutFlow AI',
+        exportedAt: new Date().toISOString(),
+        projects: readProjects(),
+        tasks: readTasks(),
+      },
+      null,
+      2
+    );
+  },
+
+  importBackupJson(rawText: string): { projectsCount: number; tasksCount: number } {
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(rawText);
+    } catch {
+      throw new Error('Backup file is not valid JSON');
+    }
+    const validated = backupBundleSchema.safeParse(parsedJson);
+    if (!validated.success) {
+      throw new Error(validated.error.issues[0]?.message ?? 'Invalid backup schema');
+    }
+    writeProjects(validated.data.projects as ProjectDTO[]);
+    writeTasks(validated.data.tasks as DailyTaskDTO[]);
+    return {
+      projectsCount: validated.data.projects.length,
+      tasksCount: validated.data.tasks.length,
+    };
+  },
+
   submitPublicIntake(payload: {
     clientName: string;
     clientContact: string;
@@ -586,33 +591,33 @@ export const offlineStore = {
   },
 
   async parseMagicIntake(message: string, lang: AppLanguage = 'en'): Promise<MagicIntakeExtracted> {
-    const todayIso = new Date().toISOString().slice(0, 10);
-    const direct = await callGeminiDirect(
+    const todayIso = dateKeyFromDate(new Date());
+    const direct = await callAiDirect(
       `Today is ${todayIso}. Parse this message into JSON with keys title, clientName, clientContact, deadline (YYYY-MM-DD), videoType (REELS|YOUTUBE|AD|DOCUMENTARY), aspectRatio (9:16|16:9|1:1), priority (LOW|MEDIUM|HIGH|URGENT), rawFootageLink, extraFootageLinks (string[]), deliverables (string[]):\n\n${message}`,
       'You are an executive post-production producer. Return valid JSON only.' +
         (lang === 'fa' ? ' Write title and deliverables in natural Persian.' : '')
     );
-    if (direct) {
-      try {
-        const parsed = JSON.parse(direct) as Partial<MagicIntakeExtracted>;
-        const deliverables = Array.isArray(parsed.deliverables) ? parsed.deliverables : [];
-        return {
-          title: parsed.title || 'New Video Project',
-          clientName: parsed.clientName || 'Client',
-          clientContact: parsed.clientContact || '',
-          deadline: parsed.deadline || todayIso,
-          videoType: (parsed.videoType as VideoType) || 'REELS',
-          aspectRatio: (parsed.aspectRatio as AspectRatio) || '9:16',
-          priority: (parsed.priority as ProjectPriority) || 'MEDIUM',
-          rawFootageLink: parsed.rawFootageLink || '',
-          extraFootageLinks: Array.isArray(parsed.extraFootageLinks) ? parsed.extraFootageLinks : [],
-          deliverables,
-          briefSummary: deliverables.map((d) => `• ${d}`).join('\n'),
-          isDemo: false,
-        };
-      } catch {
-        // fallback below
+    if (direct !== null) {
+      const parsedJson = JSON.parse(direct);
+      const validated = magicIntakeResponseSchema.safeParse(parsedJson);
+      if (!validated.success) {
+        throw new Error('AI returned an invalid brief structure');
       }
+      const d = validated.data;
+      return {
+        title: d.title,
+        clientName: d.clientName,
+        clientContact: d.clientContact,
+        deadline: d.deadline,
+        videoType: d.videoType,
+        aspectRatio: d.aspectRatio,
+        priority: d.priority,
+        rawFootageLink: isSafeHttpUrl(d.rawFootageLink) ? d.rawFootageLink : '',
+        extraFootageLinks: d.extraFootageLinks.filter((u) => isSafeHttpUrl(u)),
+        deliverables: d.deliverables,
+        briefSummary: d.deliverables.map((x) => `• ${x}`).join('\n'),
+        isDemo: false,
+      };
     }
 
     const urls = message.match(/https?:\/\/[^\s)>,]+/g) ?? [];
@@ -625,7 +630,7 @@ export const offlineStore = {
       title: lines[0]?.slice(0, 52) || (lang === 'fa' ? 'پروژه تدوین ویدیو' : 'Client Video Edit'),
       clientName: lang === 'fa' ? 'مشتری جدید' : 'Inbound Client',
       clientContact: '',
-      deadline: todayIso,
+      deadline: resolveRelativeDate(message, todayIso),
       videoType: 'REELS',
       aspectRatio: '9:16',
       priority: 'MEDIUM',
@@ -674,9 +679,14 @@ export const offlineStore = {
     };
   },
 
-  async runAgentCommand(message: string, lang: AppLanguage = 'en'): Promise<AgentChatResponse> {
+  async runAgentCommand(
+    message: string,
+    lang: AppLanguage = 'en',
+    history: Array<{ role: 'user' | 'assistant'; text: string }> = []
+  ): Promise<AgentChatResponse> {
     const todayIso = dateKeyFromDate(new Date());
-    const projects = readProjects().slice(0, 10).map((p) => ({
+    const allProjects = readProjects();
+    const projects = allProjects.slice(0, 10).map((p) => ({
       id: p.id,
       title: p.title,
       clientName: p.clientName,
@@ -684,35 +694,76 @@ export const offlineStore = {
       status: p.status,
     }));
     const isFa = lang === 'fa' || /[\u0600-\u06FF]/.test(message);
+    const historyBlock =
+      history.length > 0
+        ? `Recent turns:\n${history
+            .slice(-10)
+            .map((h) => `${h.role === 'user' ? 'User' : 'Assistant'}: ${h.text}`)
+            .join('\n')}\n\n`
+        : '';
 
-    const direct = await callGeminiDirect(
-      `Today is ${todayIso}. Projects: ${JSON.stringify(projects)}\nUser request: """${message}"""`,
+    const direct = await callAiDirect(
+      `Today is ${todayIso}. Projects: ${JSON.stringify(projects)}\n${historyBlock}User request: """${message}"""`,
       'You are CutFlow AI Agent. Return valid JSON with keys "reply" (string) and "actions" (array of {type:"CREATE_TASK",title,dateKey,priority,notes} | {type:"CREATE_PROJECT",title,clientName,deadline,videoType,aspectRatio,priority,briefSummary} | {type:"SCHEDULE_PLAN",title,totalDuration,blocks:[{label,timeRange,priority}]}).' +
         (isFa ? ' Respond in natural Persian (Farsi).' : '')
     );
 
-    if (direct) {
-      try {
-        const parsed = JSON.parse(direct) as { reply?: string; actions?: AgentAction[] };
-        if (parsed && typeof parsed.reply === 'string') {
-          return {
-            reply: parsed.reply,
-            actions: Array.isArray(parsed.actions) ? parsed.actions : [],
-            isDemo: false,
-          };
-        }
-      } catch {
-        // fallback below
+    if (direct !== null) {
+      const parsedJson = JSON.parse(direct);
+      const validated = agentChatResponseSchema.safeParse(parsedJson);
+      if (!validated.success) {
+        throw new Error('AI Agent returned an invalid response structure');
       }
+      return {
+        reply: validated.data.reply,
+        actions: validated.data.actions as AgentAction[],
+        isDemo: false,
+      };
+    }
+
+    // Offline-only local mode (AI disabled)
+    const isQuestion =
+      message.includes('؟') ||
+      message.includes('?') ||
+      /^(کدوم|کدام|چرا|چطور|چی|چند|آیا|which|what|who|when|how|why)\b/i.test(message.trim());
+
+    if (isQuestion) {
+      const active = allProjects
+        .filter((p) => p.status !== 'DELIVERED')
+        .sort((a, b) => a.deadline.localeCompare(b.deadline));
+      if (active.length === 0) {
+        return {
+          reply: isFa ? 'پروژه فعالی ندارید.' : 'No active projects yet.',
+          actions: [],
+          isDemo: true,
+        };
+      }
+      const top = active[0];
+      return {
+        reply: isFa
+          ? `فوری‌ترین پروژه «${top.title}» با ددلاین ${top.deadline.slice(0, 10)} است.`
+          : `Most urgent: "${top.title}" due ${top.deadline.slice(0, 10)}.`,
+        actions: [],
+        isDemo: true,
+      };
     }
 
     const lower = message.toLowerCase();
-    if (lower.includes('پروژه') || lower.includes('project') || lower.includes('کلاینت') || lower.includes('client') || lower.includes('ریلز') || lower.includes('reel')) {
+    const wantsCreate =
+      lower.includes('بساز') ||
+      lower.includes('بزن') ||
+      lower.includes('اضافه') ||
+      lower.includes('ایجاد') ||
+      lower.includes('create') ||
+      lower.includes('add') ||
+      lower.includes('new');
+
+    if (wantsCreate && (lower.includes('پروژه') || lower.includes('project'))) {
       const extracted = await this.parseMagicIntake(message, lang);
       return {
         reply: isFa
-          ? `پروژه «${extracted.title}» ساخته شد و به لیست پروژه‌ها اضافه گردید.`
-          : `Created project "${extracted.title}" and added it to your pipeline.`,
+          ? `پیشنهاد ساخت پروژه «${extracted.title}» آماده شد. برای ثبت تأیید کنید.`
+          : `Prepared project "${extracted.title}". Confirm below to create it.`,
         actions: [
           {
             type: 'CREATE_PROJECT',
@@ -730,15 +781,15 @@ export const offlineStore = {
       };
     }
 
-    if (lower.includes('تسک') || lower.includes('کار') || lower.includes('task') || lower.includes('todo')) {
-      const cleanTitle = message.replace(/^(یه |یک )?(تسک|کار|add task|create task)\s*(بزن|بساز|اضافه کن|بگذار|for)?\s*/i, '').trim() || (isFa ? 'کار تدوین جدید' : 'New Edit Task');
-      const tomorrow = new Date();
-      tomorrow.setDate(tomorrow.getDate() + (lower.includes('فردا') || lower.includes('tomorrow') ? 1 : 0));
-      const dateKey = dateKeyFromDate(tomorrow);
+    if (wantsCreate && (lower.includes('تسک') || lower.includes('کار') || lower.includes('task') || lower.includes('todo'))) {
+      const cleanTitle =
+        message.replace(/^(یه |یک )?(تسک|کار|add task|create task)\s*(بزن|بساز|اضافه کن|بگذار|for)?\s*/i, '').trim() ||
+        (isFa ? 'کار تدوین جدید' : 'New Edit Task');
+      const dateKey = resolveRelativeDate(message, todayIso);
       return {
         reply: isFa
-          ? `تسک «${cleanTitle}» برای تاریخ ${dateKey} به لیست کارها اضافه شد.`
-          : `Added task "${cleanTitle}" for ${dateKey}.`,
+          ? `پیشنهاد تسک «${cleanTitle}» برای ${dateKey} آماده شد. برای ثبت تأیید کنید.`
+          : `Prepared task "${cleanTitle}" for ${dateKey}. Confirm to add.`,
         actions: [
           {
             type: 'CREATE_TASK',
@@ -754,8 +805,8 @@ export const offlineStore = {
 
     return {
       reply: isFa
-        ? 'برنامه پیشنهادی امروز را در ۳ بخش آماده کردم. با زدن دکمه «اعمال در برنامه» به لیست کارها اضافه می‌شود:'
-        : 'Here is a focused 3-block edit plan. Tap Apply to Schedule to add them to your To-Do list:',
+        ? 'برنامه پیشنهادی امروز در ۳ بلاک آماده شد:'
+        : 'Here is a focused 3-block edit plan:',
       actions: [
         {
           type: 'SCHEDULE_PLAN',
